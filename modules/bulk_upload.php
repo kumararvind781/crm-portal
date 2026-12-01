@@ -203,41 +203,73 @@ function bu_make_preview(PDO $pdo, array $companyRows, array $clientRows): array
 
     $clientPreview = [];
     $seen = [];
-    $dupeCheck = $pdo->prepare("SELECT id FROM clients WHERE company_id = :company_id AND (phone = :phone OR (:email1 <> '' AND (email = :email2 OR email_id = :email3))) LIMIT 1");
+
+    // Duplicate rule: same normalized full client name within the same company.
+    // Phone and email are deliberately NOT used as duplicate keys.
+    $dupeCheck = $pdo->prepare("
+        SELECT id
+        FROM clients
+        WHERE company_id = :company_id
+          AND LOWER(TRIM(name)) = LOWER(TRIM(:name))
+        LIMIT 1
+    ");
+
     foreach ($clientRows as $i => $r) {
         $companyName = bu_val($r, 'company');
         $clientName = bu_val($r, 'name');
-        if ($clientName === '') $clientName = trim(bu_val($r, 'first_name') . ' ' . bu_val($r, 'last_name'));
+        if ($clientName === '') {
+            $clientName = trim(bu_val($r, 'first_name') . ' ' . bu_val($r, 'last_name'));
+        }
+
         $phone = bu_val($r, 'phone', bu_val($r, 'phone_number', bu_val($r, 'business_phone')));
         $email = bu_val($r, 'email', bu_val($r, 'email_id'));
         $reason = '';
+
         $assignedValue = bu_val($r, 'assigned_to', bu_val($r, 'assigned to'));
         $assignedUser = bu_resolve_assigned_user($pdo, $assignedValue);
+
         if ($assignedUser['error'] !== '') {
             $reason = 'Assigned To: ' . $assignedUser['error'];
         } elseif ($companyName === '' || $clientName === '' || $phone === '') {
             $reason = 'Required field missing: name, company and phone are required.';
         } else {
             $companyKey = bu_norm($companyName);
+
             if (!array_key_exists($companyKey, $companyMap)) {
                 $reason = 'Company "' . $companyName . '" was not found in the Companies sheet or CRM.';
             } else {
                 $companyId = (int)$companyMap[$companyKey];
-                $phoneKey = $companyKey . '|PHONE|' . bu_norm($phone);
-                $emailKey = $companyKey . '|EMAIL|' . bu_norm($email);
-                if (isset($seen[$phoneKey]) || ($email !== '' && isset($seen[$emailKey]))) {
-                    $reason = 'Duplicate client in this uploaded workbook (same company, phone and/or email).';
+                $nameKey = $companyKey . '|NAME|' . bu_norm($clientName);
+
+                if (isset($seen[$nameKey])) {
+                    $reason = 'Duplicate client with the same full name in this company in the uploaded workbook.';
                 } else {
-                    $seen[$phoneKey] = true;
-                    if ($email !== '') $seen[$emailKey] = true;
+                    $seen[$nameKey] = true;
+
                     if ($companyId > 0) {
-                        $dupeCheck->execute([':company_id'=>$companyId, ':phone'=>$phone, ':email1'=>$email, ':email2'=>$email, ':email3'=>$email]);
-                        if ($dupeCheck->fetchColumn()) $reason = 'A client with the same phone number or email already exists in this company in CRM.';
+                        $dupeCheck->execute([
+                            ':company_id' => $companyId,
+                            ':name' => $clientName
+                        ]);
+
+                        if ($dupeCheck->fetchColumn()) {
+                            $reason = 'A client with the same full name already exists in this company in CRM.';
+                        }
                     }
                 }
             }
         }
-        $clientPreview[] = ['row'=>$i+2, 'name'=>$clientName, 'company'=>$companyName, 'phone'=>$phone, 'email'=>$email, 'assigned'=>$assignedUser['label'], 'status'=>$reason === '' ? 'ADD' : 'SKIP', 'reason'=>$reason === '' ? 'Ready to import.' : $reason];
+
+        $clientPreview[] = [
+            'row' => $i + 2,
+            'name' => $clientName,
+            'company' => $companyName,
+            'phone' => $phone,
+            'email' => $email,
+            'assigned' => $assignedUser['label'],
+            'status' => $reason === '' ? 'ADD' : 'SKIP',
+            'reason' => $reason === '' ? 'Ready to import.' : $reason
+        ];
     }
     return ['companies'=>$companyPreview, 'clients'=>$clientPreview];
 }
@@ -360,18 +392,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $clientInsert = $pdo->prepare("INSERT INTO clients (name,salutation,first_name,last_name,designation,person_address,company_id,person_city,person_country,email_id,business_email,phone_number,business_phone,whatsapp_number,photo,linkedin_profile_url,visiting_card,events_met_at,referred_by_name,referred_by_company,referred_by_number,referred_by_email,company,phone,email,status,assigned_to,notes) VALUES (:name,:salutation,:first_name,:last_name,:designation,:person_address,:company_id,:person_city,:person_country,:email_id,:business_email,:phone_number,:business_phone,:whatsapp_number,:photo,:linkedin_profile_url,:visiting_card,:events_met_at,:referred_by_name,:referred_by_company,:referred_by_number,:referred_by_email,:company,:phone,:email,:status,:assigned_to,:notes)");
-                $dupeCheck = $pdo->prepare("SELECT id FROM clients WHERE company_id=:company_id AND (phone=:phone OR (:email1<>'' AND (email=:email2 OR email_id=:email3))) LIMIT 1");
+
+                // Use the same duplicate rule during final import as in preview:
+                // same full name + same company. Phone/email do not determine duplicates.
+                $dupeCheck = $pdo->prepare("
+                    SELECT id
+                    FROM clients
+                    WHERE company_id = :company_id
+                      AND LOWER(TRIM(name)) = LOWER(TRIM(:name))
+                    LIMIT 1
+                ");
+
                 foreach ($clientRows as $i => $r) {
-                    $companyName = bu_val($r,'company');
-                    $clientName = bu_val($r,'name');
-                    if ($clientName === '') $clientName = trim(bu_val($r,'first_name').' '.bu_val($r,'last_name'));
-                    $phone = bu_val($r,'phone',bu_val($r,'phone_number',bu_val($r,'business_phone')));
-                    if ($companyName === '' || $clientName === '' || $phone === '') { $stats['clients_skipped']++; continue; }
+                    $companyName = bu_val($r, 'company');
+                    $clientName = bu_val($r, 'name');
+                    if ($clientName === '') {
+                        $clientName = trim(bu_val($r, 'first_name') . ' ' . bu_val($r, 'last_name'));
+                    }
+
+                    $phone = bu_val($r, 'phone', bu_val($r, 'phone_number', bu_val($r, 'business_phone')));
+
+                    if ($companyName === '' || $clientName === '' || $phone === '') {
+                        $stats['clients_skipped']++;
+                        continue;
+                    }
+
                     $companyId = $companyMap[bu_norm($companyName)] ?? null;
-                    if (!$companyId) { $stats['clients_skipped']++; continue; }
-                    $email = bu_val($r,'email',bu_val($r,'email_id'));
-                    $dupeCheck->execute([':company_id'=>$companyId,':phone'=>$phone,':email1'=>$email,':email2'=>$email,':email3'=>$email]);
-                    if ($dupeCheck->fetchColumn()) { $stats['clients_skipped']++; continue; }
+                    if (!$companyId) {
+                        $stats['clients_skipped']++;
+                        continue;
+                    }
+
+                    $dupeCheck->execute([
+                        ':company_id' => $companyId,
+                        ':name' => $clientName
+                    ]);
+
+                    if ($dupeCheck->fetchColumn()) {
+                        $stats['clients_skipped']++;
+                        continue;
+                    }
                     $assigned = bu_val($r, 'assigned_to', bu_val($r, 'assigned to'));
                     $assignedUser = bu_resolve_assigned_user($pdo, $assigned);
                     if ($assignedUser['error'] !== '') { $stats['clients_skipped']++; continue; }
