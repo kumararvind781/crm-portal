@@ -411,6 +411,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
 
                     $phone = bu_val($r, 'phone', bu_val($r, 'phone_number', bu_val($r, 'business_phone')));
+                    // Resolve email for both the legacy email field and email_id.
+                    $email = bu_val($r, 'email', bu_val($r, 'email_id'));
 
                     if ($companyName === '' || $clientName === '' || $phone === '') {
                         $stats['clients_skipped']++;
