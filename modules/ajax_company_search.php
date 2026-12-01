@@ -11,6 +11,8 @@ if ($keyword == '') {
     exit;
 }
 
+[$companyScopeSql, $companyScopeParams] = company_scope_condition('companies');
+
 $companies = fetch_all(
 
 "SELECT
@@ -25,20 +27,22 @@ company_email
 FROM companies
 
 WHERE
-
+({$companyScopeSql})
+AND (
 company_name LIKE ?
 OR city LIKE ?
 OR industry LIKE ?
+)
 
 ORDER BY company_name
 
 LIMIT 20",
 
-[
+array_merge($companyScopeParams, [
 "%{$keyword}%",
 "%{$keyword}%",
 "%{$keyword}%"
-]
+])
 
 );
 

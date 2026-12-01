@@ -30,9 +30,16 @@ $company_email = trim($_POST['company_email'] ?? '');
 $company_phone = trim($_POST['company_phone'] ?? '');
 $prospect      = trim($_POST['prospect'] ?? '');
 $lead_source   = trim($_POST['lead_source'] ?? '');
-$assigned_to   = (int) ($_POST['assigned_to'] ?? 0);
-if (!can_view_all_records() && $id === 0) {
+$assigned_to = (int) ($_POST['assigned_to'] ?? 0);
+
+// Company ownership is not selected on the Add Company form.
+// New companies start with the creator and are automatically reassigned
+// when a client under the company is assigned to a CRM user.
+if ($id === 0) {
     $assigned_to = current_user_id();
+} elseif (!can_view_all_records() && !can_access_assigned_record($assigned_to)) {
+    $existingAssignment = fetch_one('SELECT assigned_to FROM companies WHERE id = ?', [$id]);
+    $assigned_to = (int)($existingAssignment['assigned_to'] ?? current_user_id());
 }
 if ($assigned_to <= 0) $assigned_to = current_user_id();
 $status        = trim($_POST['status'] ?? 'Active');
@@ -164,15 +171,8 @@ if ($id === 0) {
 } else {
 
     // Get OLD company details before UPDATE
-    $oldCompany = fetch_one(
-        'SELECT * FROM companies WHERE id = ?',
-        [$id]
-    );
-
-    if (!$oldCompany || !can_access_assigned_record($oldCompany['assigned_to'] ?? 0)) {
-        http_response_code(404);
-        exit('Company not found.');
-    }
+    // Validate both direct assignment and visibility through an assigned client.
+    $oldCompany = require_company_access($id);
 
     // UPDATE COMPANY
     $updated = execute_query(

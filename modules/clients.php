@@ -16,24 +16,15 @@ $showClientMobile = can_view_field('client_mobile');
 
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
 
-    if (can_view_all_records()) {
-        $rows = fetch_all("
-            SELECT c.*, co.company_name, u.name AS assigned_name
-            FROM clients c
-            LEFT JOIN companies co ON co.id = c.company_id
-            LEFT JOIN users u ON u.id = c.assigned_to
-            ORDER BY c.id DESC
-        ");
-    } else {
-        $rows = fetch_all("
-            SELECT c.*, co.company_name, u.name AS assigned_name
-            FROM clients c
-            LEFT JOIN companies co ON co.id = c.company_id
-            LEFT JOIN users u ON u.id = c.assigned_to
-            WHERE c.assigned_to = ?
-            ORDER BY c.id DESC
-        ", [current_user_id()]);
-    }
+    [$clientScopeSql, $clientScopeParams] = assigned_scope_condition('c.assigned_to');
+    $rows = fetch_all("
+        SELECT c.*, co.company_name, u.name AS assigned_name
+        FROM clients c
+        LEFT JOIN companies co ON co.id = c.company_id
+        LEFT JOIN users u ON u.id = c.assigned_to
+        WHERE {$clientScopeSql}
+        ORDER BY c.id DESC
+    ", $clientScopeParams);
 
     header('Content-Type: text/csv');
     header('Content-Disposition: attachment; filename=clients-report.csv');
@@ -93,24 +84,15 @@ if(isset($_GET['delete']) && is_admin()){
     redirect_path('modules/clients.php');
 }
 
-if (can_view_all_records()) {
-    $clients = fetch_all("
-        SELECT c.*, co.company_name, u.name AS assigned_name
-        FROM clients c
-        LEFT JOIN companies co ON co.id = c.company_id
-        LEFT JOIN users u ON u.id = c.assigned_to
-        ORDER BY c.id DESC
-    ");
-} else {
-    $clients = fetch_all("
-        SELECT c.*, co.company_name, u.name AS assigned_name
-        FROM clients c
-        LEFT JOIN companies co ON co.id = c.company_id
-        LEFT JOIN users u ON u.id = c.assigned_to
-        WHERE c.assigned_to = ?
-        ORDER BY c.id DESC
-    ", [current_user_id()]);
-}
+[$clientScopeSql, $clientScopeParams] = assigned_scope_condition('c.assigned_to');
+$clients = fetch_all("
+    SELECT c.*, co.company_name, u.name AS assigned_name
+    FROM clients c
+    LEFT JOIN companies co ON co.id = c.company_id
+    LEFT JOIN users u ON u.id = c.assigned_to
+    WHERE {$clientScopeSql}
+    ORDER BY c.id DESC
+", $clientScopeParams);
 
 include __DIR__.'/../includes/header.php';
 include __DIR__.'/../includes/sidebar.php';
@@ -133,10 +115,12 @@ href="<?=BASE_URL?>modules/clients.php?export=csv">
 Export CSV
 </a>
 
+<?php if (current_user_role() !== 'Trainee'): ?>
 <a class="btn btn-primary"
 href="<?=BASE_URL?>modules/client_create.php">
 Add Interaction
 </a>
+<?php endif; ?>
 
 </div>
 

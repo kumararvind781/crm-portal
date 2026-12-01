@@ -17,6 +17,7 @@ $todayStart = date('Y-m-d 00:00:00');
 $todayEnd   = date('Y-m-d 23:59:59');
 
 $next7Days = date('Y-m-d H:i:s', strtotime('+7 days'));
+[$reportClientScopeSql, $reportClientScopeParams] = assigned_scope_condition('c.assigned_to');
 
 
 /*
@@ -27,10 +28,11 @@ $next7Days = date('Y-m-d H:i:s', strtotime('+7 days'));
 
 /* Unique clients contacted in last 30 days */
 $clientsContacted = fetch_one("
-    SELECT COUNT(DISTINCT contact_id) AS total
-    FROM communications
-    WHERE communication_date >= ?
-", [$last30Days]);
+    SELECT COUNT(DISTINCT cm.contact_id) AS total
+    FROM communications cm
+    INNER JOIN clients c ON c.id = cm.contact_id
+    WHERE cm.communication_date >= ? AND {$reportClientScopeSql}
+", array_merge([$last30Days], $reportClientScopeParams));
 
 $clientsContacted = (int)($clientsContacted['total'] ?? 0);
 
@@ -38,9 +40,10 @@ $clientsContacted = (int)($clientsContacted['total'] ?? 0);
 /* Total communications */
 $totalCommunications30 = fetch_one("
     SELECT COUNT(*) AS total
-    FROM communications
-    WHERE communication_date >= ?
-", [$last30Days]);
+    FROM communications cm
+    INNER JOIN clients c ON c.id = cm.contact_id
+    WHERE cm.communication_date >= ? AND {$reportClientScopeSql}
+", array_merge([$last30Days], $reportClientScopeParams));
 
 $totalCommunications30 = (int)($totalCommunications30['total'] ?? 0);
 
@@ -48,9 +51,9 @@ $totalCommunications30 = (int)($totalCommunications30['total'] ?? 0);
 /* Pending follow-ups */
 $pendingFollowups = fetch_one("
     SELECT COUNT(*) AS total
-    FROM follow_ups
-    WHERE status = 'Pending'
-", []);
+    FROM follow_ups f INNER JOIN clients c ON c.id=f.client_id
+    WHERE f.status = 'Pending' AND {$reportClientScopeSql}
+", $reportClientScopeParams);
 
 $pendingFollowups = (int)($pendingFollowups['total'] ?? 0);
 
@@ -58,11 +61,12 @@ $pendingFollowups = (int)($pendingFollowups['total'] ?? 0);
 /* Overdue follow-ups */
 $overdueFollowups = fetch_one("
     SELECT COUNT(*) AS total
-    FROM follow_ups
+    FROM follow_ups f INNER JOIN clients c ON c.id=f.client_id
     WHERE
         followup_date < NOW()
-        AND status NOT IN ('Completed')
-", []);
+        AND f.status NOT IN ('Completed')
+        AND {$reportClientScopeSql}
+", $reportClientScopeParams);
 
 $overdueFollowups = (int)($overdueFollowups['total'] ?? 0);
 
@@ -70,11 +74,12 @@ $overdueFollowups = (int)($overdueFollowups['total'] ?? 0);
 /* Follow-ups today */
 $todayFollowups = fetch_one("
     SELECT COUNT(*) AS total
-    FROM follow_ups
+    FROM follow_ups f INNER JOIN clients c ON c.id=f.client_id
     WHERE
         followup_date BETWEEN ? AND ?
-        AND status NOT IN ('Completed')
-", [$todayStart, $todayEnd]);
+        AND f.status NOT IN ('Completed')
+        AND {$reportClientScopeSql}
+", array_merge([$todayStart, $todayEnd], $reportClientScopeParams));
 
 $todayFollowups = (int)($todayFollowups['total'] ?? 0);
 
@@ -82,12 +87,13 @@ $todayFollowups = (int)($todayFollowups['total'] ?? 0);
 /* Next 7 days */
 $next7Followups = fetch_one("
     SELECT COUNT(*) AS total
-    FROM follow_ups
+    FROM follow_ups f INNER JOIN clients c ON c.id=f.client_id
     WHERE
         followup_date > NOW()
         AND followup_date <= ?
-        AND status NOT IN ('Completed')
-", [$next7Days]);
+        AND f.status NOT IN ('Completed')
+        AND {$reportClientScopeSql}
+", array_merge([$next7Days], $reportClientScopeParams));
 
 $next7Followups = (int)($next7Followups['total'] ?? 0);
 
@@ -95,9 +101,9 @@ $next7Followups = (int)($next7Followups['total'] ?? 0);
 /* New clients last 30 days */
 $newClients30 = fetch_one("
     SELECT COUNT(*) AS total
-    FROM clients
-    WHERE created_at >= ?
-", [$last30Days]);
+    FROM clients c
+    WHERE created_at >= ? AND {$reportClientScopeSql}
+", array_merge([$last30Days], $reportClientScopeParams));
 
 $newClients30 = (int)($newClients30['total'] ?? 0);
 
@@ -105,9 +111,9 @@ $newClients30 = (int)($newClients30['total'] ?? 0);
 /* Meetings last 30 days */
 $meetings30 = fetch_one("
     SELECT COUNT(*) AS total
-    FROM meetings
-    WHERE meeting_date >= ?
-", [$last30Days]);
+    FROM meetings m INNER JOIN clients c ON c.id=m.contact_id
+    WHERE meeting_date >= ? AND {$reportClientScopeSql}
+", array_merge([$last30Days], $reportClientScopeParams));
 
 $meetings30 = (int)($meetings30['total'] ?? 0);
 
@@ -122,11 +128,12 @@ $communicationTypes = fetch_all("
     SELECT
         communication_type,
         COUNT(*) AS total
-    FROM communications
-    WHERE communication_date >= ?
+    FROM communications cm
+    INNER JOIN clients c ON c.id=cm.contact_id
+    WHERE communication_date >= ? AND {$reportClientScopeSql}
     GROUP BY communication_type
     ORDER BY total DESC
-", [$last30Days]);
+", array_merge([$last30Days], $reportClientScopeParams));
 
 
 /*
@@ -137,12 +144,13 @@ $communicationTypes = fetch_all("
 
 $followupStatus = fetch_all("
     SELECT
-        status,
+        f.status AS status,
         COUNT(*) AS total
-    FROM follow_ups
-    GROUP BY status
+    FROM follow_ups f INNER JOIN clients c ON c.id=f.client_id
+    WHERE {$reportClientScopeSql}
+    GROUP BY f.status
     ORDER BY total DESC
-");
+", $reportClientScopeParams);
 
 
 /*
@@ -172,7 +180,7 @@ $topClients = fetch_all("
     LEFT JOIN companies co
         ON co.id = c.company_id
 
-    WHERE cm.communication_date >= ?
+    WHERE cm.communication_date >= ? AND {$reportClientScopeSql}
 
     GROUP BY
         c.id,
@@ -183,7 +191,7 @@ $topClients = fetch_all("
     ORDER BY communication_count DESC
 
     LIMIT 10
-", [$last30Days]);
+", array_merge([$last30Days], $reportClientScopeParams));
 
 
 /*
@@ -215,12 +223,12 @@ $clientsWithoutFollowup = fetch_all("
     LEFT JOIN follow_ups f
         ON f.client_id = c.id
 
-    WHERE f.id IS NULL
+    WHERE f.id IS NULL AND {$reportClientScopeSql}
 
     ORDER BY c.id DESC
 
     LIMIT 20
-");
+", $reportClientScopeParams);
 
 
 /*
@@ -262,11 +270,12 @@ $upcomingFollowups = fetch_all("
     WHERE
         f.followup_date >= NOW()
         AND f.status NOT IN ('Completed')
+        AND {$reportClientScopeSql}
 
     ORDER BY f.followup_date ASC
 
     LIMIT 15
-");
+", $reportClientScopeParams);
 
 
 /*
@@ -304,10 +313,12 @@ $recentCommunications = fetch_all("
     LEFT JOIN users u
         ON u.id = cm.created_by
 
+    WHERE {$reportClientScopeSql}
+
     ORDER BY cm.communication_date DESC
 
     LIMIT 15
-");
+", $reportClientScopeParams);
 
 
 /*
@@ -316,6 +327,8 @@ $recentCommunications = fetch_all("
 |--------------------------------------------------------------------------
 */
 
+$activityUserIds = can_view_all_records() ? [] : current_user_scope_ids();
+$activityUserSql = can_view_all_records() ? '1=1' : ('u.id IN (' . implode(',', array_fill(0, count($activityUserIds), '?')) . ')');
 $userActivity = fetch_all("
     SELECT
         u.id,
@@ -328,10 +341,12 @@ $userActivity = fetch_all("
         ON cm.created_by = u.id
         AND cm.communication_date >= ?
 
+    WHERE {$activityUserSql}
+
     GROUP BY u.id, u.name
 
     ORDER BY communication_count DESC
-", [$last30Days]);
+", array_merge([$last30Days], $activityUserIds));
 
 
 include __DIR__ . '/../includes/header.php';

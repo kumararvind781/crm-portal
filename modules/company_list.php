@@ -17,31 +17,9 @@ $hasAnyCompanyVisibility = $showCompanyName || $showCompanyLocation || $showIndu
     || $showWebsite || $showContacts || $showPending;
 
 $isGlobalViewer = can_view_all_records();
-$userId = current_user_id();
-
-$whereParts = [];
-$params = [];
-
-// Assignment scope: own company OR a company connected to at least one own Client.
-if (!$isGlobalViewer) {
-    $whereParts[] = "(
-        c.assigned_to = ?
-        OR EXISTS (
-            SELECT 1 FROM clients own_cl
-            WHERE own_cl.assigned_to = ?
-              AND (
-                    own_cl.company_id = c.id
-                    OR own_cl.id IN (
-                        SELECT coc.client_id
-                        FROM client_old_companies coc
-                        WHERE coc.company_id = c.id
-                    )
-              )
-        )
-    )";
-    $params[] = $userId;
-    $params[] = $userId;
-}
+[$companyScopeSql, $companyScopeParams] = company_scope_condition('c');
+$whereParts = [$companyScopeSql];
+$params = $companyScopeParams;
 
 // Search only fields this account is permitted to view.
 if ($search !== '') {
@@ -61,8 +39,9 @@ if (!$hasAnyCompanyVisibility) {
     $whereParts[] = '1 = 0';
 }
 
-$contactScope = $isGlobalViewer ? '' : ' AND cl.assigned_to = ' . (int)$userId;
-$followupScope = $isGlobalViewer ? '' : ' AND cl.assigned_to = ' . (int)$userId;
+[$childClientScopeSql, $childClientScopeParams] = assigned_scope_condition('cl.assigned_to');
+$contactScope = ' AND ' . $childClientScopeSql;
+$followupScope = ' AND ' . $childClientScopeSql;
 
 $sql = "
     SELECT
@@ -93,7 +72,8 @@ if ($whereParts) {
     $sql .= ' WHERE ' . implode(' AND ', $whereParts);
 }
 $sql .= ' ORDER BY ' . ($showCompanyName ? 'c.company_name' : 'c.id') . ' ASC';
-$companies = fetch_all($sql, $params);
+$selectScopeParams = array_merge($showContacts ? $childClientScopeParams : [], $showPending ? $childClientScopeParams : []);
+$companies = fetch_all($sql, array_merge($selectScopeParams, $params));
 
 include __DIR__ . '/../includes/header.php';
 include __DIR__ . '/../includes/sidebar.php';

@@ -3,6 +3,7 @@ require_once __DIR__ . '/../includes/functions.php';
 require_login();
 $pageTitle = 'Calendar';
 $pageDescription = 'Review follow-up activity in date order.';
+[$calendarScopeSql, $calendarScopeParams] = assigned_scope_condition('c.assigned_to');
 $followups = fetch_all("
     SELECT
         f.followup_date,
@@ -24,6 +25,8 @@ $followups = fetch_all("
     INNER JOIN clients c
         ON c.id = f.client_id
 
+    WHERE {$calendarScopeSql}
+
     ORDER BY
         CASE
             WHEN f.status = 'Overdue'
@@ -39,7 +42,7 @@ $followups = fetch_all("
         END ASC,
 
         f.followup_date DESC
-");
+", $calendarScopeParams);
 include __DIR__ . '/../includes/header.php';
 include __DIR__ . '/../includes/sidebar.php';
 ?>

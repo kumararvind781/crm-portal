@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../includes/functions.php';
 
 require_login();
+require_crm_write_access();
 
 $pageTitle = 'Meetings';
 $pageDescription = 'Schedule and manage client meetings.';
@@ -37,44 +38,35 @@ $editItem = null;
 
 if ($editId > 0) {
     $editItem = fetch_one(
-        "SELECT *
-         FROM meetings
-         WHERE id = ?",
-        [$editId]
+        "SELECT m.* FROM meetings m INNER JOIN clients c ON c.id=m.contact_id
+         WHERE m.id = ? AND " . (can_view_all_records() ? "1=1" : assigned_scope_condition('c.assigned_to')[0]),
+        array_merge([$editId], can_view_all_records() ? [] : assigned_scope_condition('c.assigned_to')[1])
     );
+    if (!$editItem) {
+        http_response_code(404);
+        exit('Meeting not found or access denied.');
+    }
 }
 
 /*=========================================================
 COMPANY LIST
 =========================================================*/
+[$meetingCompanyScopeSql, $meetingCompanyScopeParams] = company_scope_condition('co');
 $companies = fetch_all(
-    "
-    SELECT
-        id,
-        company_name
-    FROM companies
-    ORDER BY company_name ASC
-    "
+    "SELECT co.id, co.company_name FROM companies co WHERE {$meetingCompanyScopeSql} ORDER BY co.company_name ASC",
+    $meetingCompanyScopeParams
 );
 
 /*=========================================================
 CLIENT LIST
 =========================================================*/
+[$meetingClientScopeSql, $meetingClientScopeParams] = assigned_scope_condition('c.assigned_to');
 $clients = fetch_all(
-    "
-    SELECT
-        c.id,
-        c.company_id,
-        c.first_name,
-        c.last_name,
-        co.company_name
-    FROM clients c
-    LEFT JOIN companies co
-        ON co.id = c.company_id
-    ORDER BY
-        c.first_name,
-        c.last_name
-    "
+    "SELECT c.id, c.company_id, c.first_name, c.last_name, co.company_name
+     FROM clients c LEFT JOIN companies co ON co.id=c.company_id
+     WHERE {$meetingClientScopeSql}
+     ORDER BY c.first_name, c.last_name",
+    $meetingClientScopeParams
 );
 
 /*=========================================================
@@ -83,6 +75,8 @@ SAVE / UPDATE MEETING
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $companyId       = (int)$_POST['company_id'];
     $contactId       = (int)$_POST['contact_id'];
+    require_client_access($contactId);
+    require_company_access($companyId);
     $meetingTitle    = trim($_POST['meeting_title']);
     $meetingType     = trim($_POST['meeting_type']);
     $meetingLocation = trim($_POST['meeting_location']);
@@ -114,6 +108,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     UPDATE
     =====================================================*/
     if (!empty($_POST['id'])) {
+        $updateMeetingId = (int)$_POST['id'];
+        [$existingMeetingScopeSql, $existingMeetingScopeParams] = assigned_scope_condition('c.assigned_to');
+        $existingMeeting = fetch_one(
+            "SELECT m.id FROM meetings m INNER JOIN clients c ON c.id=m.contact_id
+             WHERE m.id=? AND {$existingMeetingScopeSql}",
+            array_merge([$updateMeetingId], $existingMeetingScopeParams)
+        );
+        if (!$existingMeeting) {
+            http_response_code(404);
+            exit('Meeting not found or access denied.');
+        }
         execute_query(
             "UPDATE meetings SET
                 company_id=?,

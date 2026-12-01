@@ -238,29 +238,6 @@ include __DIR__ . '/../includes/sidebar.php';
 
                 <div>
 
-                    <label>Assigned To</label>
-
-                    <select name="assigned_to">
-
-                        <?php
-                        $users = fetch_all("SELECT id,name FROM users ORDER BY name");
-                        foreach ($users as $u) {
-                            ?>
-
-                            <option value="<?= $u['id'] ?>">
-
-                                <?= esc($u['name']) ?>
-
-                            </option>
-
-                        <?php } ?>
-
-                    </select>
-
-                </div>
-
-                <div>
-
                     <label>Status</label>
 
                     <select name="status">

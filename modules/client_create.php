@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/audit.php';
 require_login();
+require_crm_write_access();
 
 $pageTitle = 'Add Interaction';
 $pageDescription = 'Create or update a full Interaction profile with Interaction and media details.';
@@ -11,9 +12,11 @@ $client = $editId ? require_client_access($editId) : null;
 if ($client)
     $pageTitle = 'Edit Interaction';
 
-$companies = can_view_all_records()
-    ? fetch_all('SELECT id, company_name FROM companies ORDER BY company_name ASC')
-    : fetch_all('SELECT id, company_name FROM companies WHERE assigned_to = ? ORDER BY company_name ASC', [current_user_id()]);
+[$companyScopeSql, $companyScopeParams] = company_scope_condition('co');
+$companies = fetch_all(
+    "SELECT co.id, co.company_name FROM companies co WHERE {$companyScopeSql} ORDER BY co.company_name ASC",
+    $companyScopeParams
+);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $id = (int) ($_POST['id'] ?? 0);
@@ -65,9 +68,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     $postedAssignedTo = (int)($_POST['assigned_to'] ?? 0);
     $assignedTo = (!can_view_all_records() && !$id)
-        ? current_user_id()
+        ? (current_user_role() === 'Team Leader' && can_access_assigned_record($postedAssignedTo) ? $postedAssignedTo : current_user_id())
         : $postedAssignedTo;
+    if ($id > 0 && !can_view_all_records() && !can_access_assigned_record($assignedTo)) {
+        $assignedTo = (int)($existing['assigned_to'] ?? current_user_id());
+    }
     if ($assignedTo <= 0) $assignedTo = current_user_id();
+
+    // Do not allow a user to attach a client to a company outside their record scope.
+    if ($newCompanyId) {
+        require_company_access($newCompanyId);
+    }
 
     $params = [
         $fullName,
@@ -196,6 +207,14 @@ if ($id) {
             (string)$id,
             'Updated fields: ' . implode(', ', $changedFields)
         );
+
+        // Keep the parent company assigned to the same user as this client.
+        if ($newCompanyId && $assignedTo > 0) {
+            execute_query(
+                'UPDATE companies SET assigned_to = ? WHERE id = ?',
+                [$assignedTo, $newCompanyId]
+            );
+        }
     }
 
 } else {
@@ -238,6 +257,14 @@ if ($id) {
 
     if ($inserted) {
         $newClientId = (int)$pdo->lastInsertId();
+
+        // Automatically assign the parent company to the client's assigned user.
+        if ($newCompanyId && $assignedTo > 0) {
+            execute_query(
+                'UPDATE companies SET assigned_to = ? WHERE id = ?',
+                [$assignedTo, $newCompanyId]
+            );
+        }
 
         audit_log(
             'CREATE',

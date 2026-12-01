@@ -35,6 +35,8 @@ u.name AS created_name
 
 FROM meetings m
 
+INNER JOIN clients scoped_client ON scoped_client.id = m.contact_id
+
 LEFT JOIN companies co
 ON co.id = m.company_id
 
@@ -44,16 +46,16 @@ ON c.id = m.contact_id
 LEFT JOIN users u
 ON u.id = m.created_by
 
-WHERE m.id=?
+WHERE m.id=? AND " . (can_view_all_records() ? "1=1" : assigned_scope_condition('scoped_client.assigned_to')[0]) . "
 
 ",
 
-[$id]
+array_merge([$id], can_view_all_records() ? [] : assigned_scope_condition('scoped_client.assigned_to')[1])
 
 );
 
 if(!$meeting){
-
+    http_response_code(404);
     redirect_path('modules/meetings.php');
 
 }

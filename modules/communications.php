@@ -43,11 +43,14 @@ if($editId){
 
     $editItem = fetch_one(
 
-        "SELECT * FROM communications WHERE id=?",
-
-        [$editId]
-
+        "SELECT cm.* FROM communications cm INNER JOIN clients c ON c.id=cm.contact_id
+         WHERE cm.id=? AND " . (can_view_all_records() ? "1=1" : assigned_scope_condition('c.assigned_to')[0]),
+        array_merge([$editId], can_view_all_records() ? [] : assigned_scope_condition('c.assigned_to')[1])
     );
+    if (!$editItem) {
+        http_response_code(404);
+        exit('Communication not found or access denied.');
+    }
 
 }
 
@@ -57,10 +60,13 @@ SAVE
 -----------------------------------------------------*/
 
 if($_SERVER['REQUEST_METHOD']=='POST'){
+    require_crm_write_access();
 
     $companyId = (int)$_POST['company_id'];
 
     $contactId = (int)$_POST['contact_id'];
+    require_client_access($contactId);
+    require_company_access($companyId);
 
     $communicationBy = trim($_POST['communication_by']);
 
@@ -98,6 +104,18 @@ if($_SERVER['REQUEST_METHOD']=='POST'){
 
 
     if(!empty($_POST['id'])){
+
+        $updateId = (int)$_POST['id'];
+        [$existingCommScopeSql, $existingCommScopeParams] = assigned_scope_condition('c.assigned_to');
+        $existingCommunication = fetch_one(
+            "SELECT cm.id FROM communications cm INNER JOIN clients c ON c.id=cm.contact_id
+             WHERE cm.id=? AND {$existingCommScopeSql}",
+            array_merge([$updateId], $existingCommScopeParams)
+        );
+        if (!$existingCommunication) {
+            http_response_code(404);
+            exit('Communication not found or access denied.');
+        }
 
         execute_query(
 
@@ -217,23 +235,8 @@ if($_SERVER['REQUEST_METHOD']=='POST'){
 Company List
 -----------------------------------------------------*/
 
-$companies = fetch_all(
-
-"
-
-SELECT
-
-id,
-
-company_name
-
-FROM companies
-
-ORDER BY company_name
-
-"
-
-);
+[$commCompanyScopeSql, $commCompanyScopeParams] = company_scope_condition('co');
+$companies = fetch_all("SELECT co.id, co.company_name FROM companies co WHERE {$commCompanyScopeSql} ORDER BY co.company_name", $commCompanyScopeParams);
 
 
 /*----------------------------------------------------
@@ -262,11 +265,12 @@ LEFT JOIN companies co
 
 ON co.id=c.company_id
 
+WHERE " . (can_view_all_records() ? "1=1" : assigned_scope_condition('c.assigned_to')[0]) . "
+
 ORDER BY c.first_name
 
-"
-
-);
+",
+can_view_all_records() ? [] : assigned_scope_condition('c.assigned_to')[1]);
 
 
 /*----------------------------------------------------
@@ -301,11 +305,12 @@ LEFT JOIN users u
 
 ON u.id=cm.created_by
 
+WHERE " . (can_view_all_records() ? "1=1" : assigned_scope_condition('c.assigned_to')[0]) . "
+
 ORDER BY communication_date DESC
 
-"
-
-);
+",
+can_view_all_records() ? [] : assigned_scope_condition('c.assigned_to')[1]);
 
 
 include __DIR__.'/../includes/header.php';
@@ -320,6 +325,7 @@ include __DIR__.'/../includes/sidebar.php';
 
 <section class="crud-layout">
 
+<?php if (current_user_role() !== 'Trainee'): ?>
 <article class="panel form-panel">
 
     <div class="panel-header">
@@ -609,6 +615,7 @@ include __DIR__.'/../includes/sidebar.php';
     </form>
 
 </article>
+<?php endif; ?>
 
 <article class="panel">
 
@@ -808,7 +815,7 @@ include __DIR__.'/../includes/sidebar.php';
 
                         </a>
 
-                        <a
+                        <?php if (current_user_role() !== 'Trainee'): ?><a
 
                         class="table-action"
 
@@ -816,7 +823,7 @@ include __DIR__.'/../includes/sidebar.php';
 
                         Edit
 
-                        </a>
+                        </a><?php endif; ?>
 
                         <?php if(is_admin()): ?>
 

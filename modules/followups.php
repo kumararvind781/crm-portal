@@ -56,15 +56,17 @@ $editId = (int) ($_GET['edit'] ?? 0);
 $editItem = null;
 
 if ($editId) {
-
+    [$editScopeSql, $editScopeParams] = assigned_scope_condition('c.assigned_to');
     $editItem = fetch_one(
-
-        "SELECT * FROM follow_ups WHERE id=?",
-
-        [$editId]
-
+        "SELECT f.* FROM follow_ups f
+         INNER JOIN clients c ON c.id=f.client_id
+         WHERE f.id=? AND {$editScopeSql}",
+        array_merge([$editId], $editScopeParams)
     );
-
+    if (!$editItem) {
+        http_response_code(404);
+        exit('Follow-up not found or access denied.');
+    }
 }
 
 
@@ -74,13 +76,11 @@ if ($editId) {
 /* ---------------- SAVE ---------------- */
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_crm_write_access();
 
     $clientId = (int)($_POST['client_id'] ?? 0);
 
-    $client = fetch_one(
-        "SELECT company_id FROM clients WHERE id = ?",
-        [$clientId]
-    );
+    $client = require_client_access($clientId);
 
     $companyId = !empty($client['company_id'])
         ? (int)$client['company_id']
@@ -90,6 +90,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $status = trim($_POST['status'] ?? 'Pending');
     $platform = trim($_POST['platform'] ?? 'Call');
     $assignedTo = (int)($_POST['assigned_to'] ?? 0);
+    if (!can_view_all_records() && !can_access_assigned_record($assignedTo)) $assignedTo = current_user_id();
+    if ($assignedTo <= 0) $assignedTo = current_user_id();
     $notes = trim($_POST['notes'] ?? '');
 
     $id = (int)($_POST['id'] ?? 0);
@@ -98,8 +100,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // Fetch OLD data before update
         $oldFollowup = fetch_one(
-            "SELECT * FROM follow_ups WHERE id = ?",
-            [$id]
+            "SELECT f.* FROM follow_ups f INNER JOIN clients c ON c.id=f.client_id WHERE f.id = ? AND " . (can_view_all_records() ? "1=1" : assigned_scope_condition('c.assigned_to')[0]),
+            array_merge([$id], can_view_all_records() ? [] : assigned_scope_condition('c.assigned_to')[1])
         );
 
         if (!$oldFollowup) {
@@ -219,34 +221,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 /* ---------------- CLIENT LIST ---------------- */
 
-$clients = fetch_all(
-
-    "
-SELECT
-
-c.id,
-
-c.first_name,
-
-c.last_name,
-
-co.company_name
-
-FROM clients c
-
-LEFT JOIN companies co
-
-ON co.id=c.company_id
-
-ORDER BY c.first_name,c.last_name
-
-"
-
-);
+[$clientScopeSql, $clientScopeParams] = assigned_scope_condition('c.assigned_to');
+$clients = fetch_all("
+    SELECT c.id, c.first_name, c.last_name, co.company_name
+    FROM clients c
+    LEFT JOIN companies co ON co.id=c.company_id
+    WHERE {$clientScopeSql}
+    ORDER BY c.first_name,c.last_name
+", $clientScopeParams);
 
 
 /* ---------------- FOLLOWUP LIST ---------------- */
 
+[$followupScopeSql, $followupScopeParams] = assigned_scope_condition('c.assigned_to');
 $followups = fetch_all("
     SELECT
         f.*,
@@ -277,6 +264,8 @@ $followups = fetch_all("
     LEFT JOIN users au
         ON au.id = f.assigned_to
 
+    WHERE {$followupScopeSql}
+
     ORDER BY
         CASE
             WHEN f.status = 'Overdue'
@@ -293,7 +282,7 @@ $followups = fetch_all("
 
         f.followup_date DESC,
         f.id DESC
-");
+", $followupScopeParams);
 
 
 
@@ -309,6 +298,7 @@ $users = fetch_all("SELECT id, name FROM users ORDER BY name");
     <?php include __DIR__ . '/../includes/topbar.php'; ?>
 
     <section class="crud-layout">
+        <?php if (current_user_role() !== 'Trainee'): ?>
         <article class="panel form-panel">
 
             <div class="panel-header">
@@ -475,6 +465,7 @@ $users = fetch_all("SELECT id, name FROM users ORDER BY name");
             </form>
 
         </article>
+        <?php endif; ?>
 
         <article class="panel">
 
@@ -578,12 +569,12 @@ $users = fetch_all("SELECT id, name FROM users ORDER BY name");
 
                                         </a>
 
-                                        <a class="table-action"
+                                        <?php if (current_user_role() !== 'Trainee'): ?><a class="table-action"
                                             href="<?= BASE_URL ?>modules/followups.php?edit=<?= $row['id'] ?>">
 
                                             Edit
 
-                                        </a>
+                                        </a><?php endif; ?>
 
                                         <?php if (is_admin()): ?>
 

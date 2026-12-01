@@ -10,42 +10,10 @@ if ($id <= 0) {
 }
 
 $isGlobalViewer = can_view_all_records();
-$userId = current_user_id();
-
-if ($isGlobalViewer) {
-    $company = fetch_one("SELECT * FROM companies WHERE id = ?", [$id]);
-} else {
-    $company = fetch_one(
-        "SELECT co.*
-         FROM companies co
-         WHERE co.id = ?
-           AND (
-                co.assigned_to = ?
-                OR EXISTS (
-                    SELECT 1 FROM clients own_cl
-                    WHERE own_cl.assigned_to = ?
-                      AND (
-                            own_cl.company_id = co.id
-                            OR own_cl.id IN (
-                                SELECT coc.client_id
-                                FROM client_old_companies coc
-                                WHERE coc.company_id = co.id
-                            )
-                      )
-                )
-           )",
-        [$id, $userId, $userId]
-    );
-}
-
-if (!$company) {
-    $_SESSION['error'] = 'Company not found or no Client assigned to your account.';
-    redirect_path('modules/company_list.php');
-    exit;
-}
-
-$clientScopeSql = $isGlobalViewer ? '' : ' AND c.assigned_to = ?';
-$clientScopeParams = $isGlobalViewer ? [] : [$userId];
+$company = require_company_access($id);
+[$clientScopeCondition, $clientScopeParams] = assigned_scope_condition('c.assigned_to');
+[$subClientScopeCondition, $subClientScopeParams] = assigned_scope_condition('assigned_to');
+$clientScopeSql = $isGlobalViewer ? '' : ' AND ' . $clientScopeCondition;
 
 $canSeeContacts = can_view_field('company_contacts');
 $canSeeMeetings = can_view_field('company_meetings');
@@ -72,9 +40,9 @@ $contacts = $canSeeContacts ? fetch_all(
 $meetings = $canSeeMeetings ? fetch_all(
     "SELECT *
      FROM meetings
-     WHERE company_id = ?
+     WHERE company_id = ? " . ($isGlobalViewer ? "" : " AND contact_id IN (SELECT id FROM clients WHERE {$subClientScopeCondition})") . "
      ORDER BY meeting_date DESC, id DESC",
-    [$id]
+    $isGlobalViewer ? [$id] : array_merge([$id], $subClientScopeParams)
 ) : [];
 
 $followups = $canSeeFollowups ? fetch_all(
@@ -99,9 +67,9 @@ $communications = $canSeeCommunications ? fetch_all(
      FROM communications cm
      INNER JOIN clients c ON c.id = cm.contact_id
      LEFT JOIN users u ON u.id = cm.created_by
-     WHERE cm.company_id = ?" . ($isGlobalViewer ? '' : ' AND c.assigned_to = ?') . "
+     WHERE cm.company_id = ?" . ($isGlobalViewer ? '' : ' AND ' . $clientScopeCondition) . "
      ORDER BY cm.communication_date DESC, cm.id DESC",
-    $isGlobalViewer ? [$id] : [$id, $userId]
+    $isGlobalViewer ? [$id] : array_merge([$id], $subClientScopeParams)
 ) : [];
 
 $totalContacts = count($contacts);
@@ -114,10 +82,10 @@ $upcomingMeeting = ($canSeeMeetings) ? fetch_one(
     "SELECT *
      FROM meetings
      WHERE company_id = ?
-       AND meeting_date >= NOW()
+       AND meeting_date >= NOW() " . ($isGlobalViewer ? "" : " AND contact_id IN (SELECT id FROM clients WHERE {$subClientScopeCondition})") . "
      ORDER BY meeting_date ASC, id ASC
      LIMIT 1",
-    [$id]
+    $isGlobalViewer ? [$id] : array_merge([$id], $clientScopeParams)
 ) : null;
 
 $companyResponses = $canSeeManualResponses ? fetch_all("
@@ -128,9 +96,9 @@ $companyResponses = $canSeeManualResponses ? fetch_all("
     FROM client_manual_responses mr
     INNER JOIN clients c ON c.id = mr.client_id
     LEFT JOIN users u ON u.id = mr.created_by
-    WHERE mr.company_id = ?" . ($isGlobalViewer ? '' : ' AND c.assigned_to = ?') . "
+    WHERE mr.company_id = ?" . ($isGlobalViewer ? '' : ' AND ' . $clientScopeCondition) . "
     ORDER BY mr.created_at DESC
-", $isGlobalViewer ? [$id] : [$id, $userId]) : [];
+", $isGlobalViewer ? [$id] : array_merge([$id], $clientScopeParams)) : [];
 
 $pageTitle = 'Company Details';
 $pageDescription = can_view_field('company_name') ? ($company['company_name'] ?? 'Company Details') : 'Company Details';

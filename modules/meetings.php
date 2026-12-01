@@ -47,13 +47,14 @@ if (!empty($_GET['edit'])) {
 
     $editItem = fetch_one(
 
-        "SELECT *
-         FROM meetings
-         WHERE id=?",
-
-        [(int)$_GET['edit']]
-
+        "SELECT m.* FROM meetings m INNER JOIN clients c ON c.id=m.contact_id
+         WHERE m.id=? AND " . (can_view_all_records() ? "1=1" : assigned_scope_condition('c.assigned_to')[0]),
+        array_merge([(int)$_GET['edit']], can_view_all_records() ? [] : assigned_scope_condition('c.assigned_to')[1])
     );
+    if (!$editItem) {
+        http_response_code(404);
+        exit('Meeting not found or access denied.');
+    }
 
 }
 
@@ -62,14 +63,10 @@ if (!empty($_GET['edit'])) {
 COMPANY LIST
 =========================================================*/
 
+[$meetingCompanyScopeSql, $meetingCompanyScopeParams] = company_scope_condition('co');
 $companies = fetch_all(
-
-    "SELECT
-        id,
-        company_name
-     FROM companies
-     ORDER BY company_name"
-
+    "SELECT co.id, co.company_name FROM companies co WHERE {$meetingCompanyScopeSql} ORDER BY co.company_name",
+    $meetingCompanyScopeParams
 );
 
 
@@ -92,10 +89,12 @@ $clients = fetch_all(
      LEFT JOIN companies co
         ON co.id=c.company_id
 
+     WHERE " . (can_view_all_records() ? "1=1" : assigned_scope_condition('c.assigned_to')[0]) . "
+
      ORDER BY
         c.first_name,
-        c.last_name"
-
+        c.last_name",
+    can_view_all_records() ? [] : assigned_scope_condition('c.assigned_to')[1]
 );
 
 
@@ -130,8 +129,11 @@ ON c.id=m.contact_id
 LEFT JOIN users u
 ON u.id=m.created_by
 
+WHERE " . (can_view_all_records() ? "1=1" : assigned_scope_condition('c.assigned_to')[0]) . "
+
 ORDER BY
-m.meeting_date DESC"
+m.meeting_date DESC",
+can_view_all_records() ? [] : assigned_scope_condition('c.assigned_to')[1]
 
 );
 
@@ -160,16 +162,13 @@ include __DIR__ . '/../includes/sidebar.php';
             <p class="text-muted">Manage all client meetings.</p>
         </div>
 
+        <?php if (current_user_role() !== 'Trainee'): ?>
         <div>
-
-            <a href="<?= BASE_URL ?>modules/meeting_create.php"
-               class="btn btn-primary">
-
+            <a href="<?= BASE_URL ?>modules/meeting_create.php" class="btn btn-primary">
                 <i class="fas fa-plus"></i> Add Meeting
-
             </a>
-
         </div>
+        <?php endif; ?>
 
     </div>
 
@@ -335,13 +334,9 @@ include __DIR__ . '/../includes/sidebar.php';
 
                                 </a>
 
-                                <a
-                                    href="<?= BASE_URL ?>modules/meeting_create.php?edit=<?= $row['id'] ?>"
-                                    class="table-action">
-
-                                    Edit
-
-                                </a>
+                                <?php if (current_user_role() !== 'Trainee'): ?>
+                                <a href="<?= BASE_URL ?>modules/meeting_create.php?edit=<?= $row['id'] ?>" class="table-action">Edit</a>
+                                <?php endif; ?>
 
                                 <?php if(is_admin()): ?>
 

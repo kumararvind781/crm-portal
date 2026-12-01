@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/functions.php';
 require_login();
+require_crm_write_access();
 
 // Trainee permissions are view-only; never expose the full company edit form.
 if (($_SESSION['user']['role'] ?? '') === 'Trainee') {
@@ -18,7 +19,7 @@ if ($id <= 0) {
     exit;
 }
 
-$company = fetch_one('SELECT * FROM companies WHERE id=? AND (? = 1 OR assigned_to = ?)', [$id, can_view_all_records() ? 1 : 0, current_user_id()]);
+$company = require_company_access($id);
 if (!$company) {
     $_SESSION['error'] = 'Company not found.';
     redirect_path('modules/company_list.php');

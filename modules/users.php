@@ -76,6 +76,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $fieldPermissions = ($role === 'Trainee') ? array_values(array_intersect(array_keys($fieldPermissionLabels), (array)($_POST['field_permissions'] ?? []))) : [];
     $status = trim($_POST['status'] ?? 'Active');
     $otpEnabled = (int)($_POST['otp_enabled'] ?? 1);
+    $reportsTo = (int)($_POST['reports_to_user_id'] ?? 0);
+    if ($role === 'Team Leader' || in_array($role, ['Super Admin', 'Manager'], true)) $reportsTo = 0;
+    if ($reportsTo > 0) {
+        $supervisor = fetch_one("SELECT id FROM users WHERE id = ? AND role = 'Team Leader' AND status = 'Active'", [$reportsTo]);
+        if (!$supervisor) {
+            $_SESSION['error'] = 'Please select an active Team Leader as reporting manager.';
+            redirect_path($id > 0 ? 'modules/users.php?edit=' . $id : 'modules/users.php');
+            exit;
+        }
+    }
 
     // Email must be unique. Exclude the current user while editing.
     $duplicateEmail = fetch_one(
@@ -93,7 +103,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!empty($_POST['password'])) {
             execute_query(
                 'UPDATE users
-                 SET name=?, email=?, password=?, role=?, status=?, otp_enabled=?, field_permissions=?
+                 SET name=?, email=?, password=?, role=?, status=?, otp_enabled=?, field_permissions=?, reports_to_user_id=?
                  WHERE id=?',
                 [
                     $name,
@@ -103,13 +113,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $status,
                     $otpEnabled,
                     json_encode($fieldPermissions),
+                    ($reportsTo ?: null),
                     $id
                 ]
             );
         } else {
             execute_query(
                 'UPDATE users
-                 SET name=?, email=?, role=?, status=?, otp_enabled=?, field_permissions=?
+                 SET name=?, email=?, role=?, status=?, otp_enabled=?, field_permissions=?, reports_to_user_id=?
                  WHERE id=?',
                 [
                     $name,
@@ -118,6 +129,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $status,
                     $otpEnabled,
                     json_encode($fieldPermissions),
+                    ($reportsTo ?: null),
                     $id
                 ]
             );
@@ -133,8 +145,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         execute_query(
             'INSERT INTO users
-             (name, email, password, role, status, otp_enabled, field_permissions)
-             VALUES (?, ?, ?, ?, ?, ?, ?)',
+             (name, email, password, role, status, otp_enabled, field_permissions, reports_to_user_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
             [
                 $name,
                 $email,
@@ -142,7 +154,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $role,
                 $status,
                 $otpEnabled,
-                json_encode($fieldPermissions)
+                json_encode($fieldPermissions),
+                ($reportsTo ?: null)
             ]
         );
     }
@@ -155,7 +168,7 @@ if (!is_array($editPermissions)) $editPermissions = $defaultTraineePermissions;
 
 // User directory
 $users = fetch_all(
-    'SELECT id, name, email, role, status, otp_enabled, created_at
+    'SELECT id, name, email, role, status, otp_enabled, created_at, reports_to_user_id
      FROM users
      ORDER BY id DESC'
 );
@@ -205,13 +218,26 @@ include __DIR__ . '/../includes/sidebar.php';
                 <div>
                     <label>Role</label>
                     <select name="role">
-                        <?php foreach (['Super Admin', 'Manager', 'Executive', 'Trainee'] as $r): ?>
+                        <?php foreach (['Super Admin', 'Manager', 'Team Leader', 'Executive', 'Trainee'] as $r): ?>
                             <option value="<?= esc($r) ?>"
                                 <?= (($editUser['role'] ?? 'Executive') === $r) ? 'selected' : '' ?>>
                                 <?= esc($r) ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
+                </div>
+
+                <div>
+                    <label>Reporting Team Leader</label>
+                    <select name="reports_to_user_id">
+                        <option value="">No Team Leader</option>
+                        <?php foreach (fetch_all("SELECT id, name FROM users WHERE role='Team Leader' AND status='Active' AND id<>? ORDER BY name", [(int)($editUser['id'] ?? 0)]) as $leader): ?>
+                            <option value="<?= (int)$leader['id'] ?>" <?= ((int)($editUser['reports_to_user_id'] ?? 0) === (int)$leader['id']) ? 'selected' : '' ?>>
+                                <?= esc($leader['name']) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                    <small>Assign Executives and Trainees to a Team Leader. Team Leaders can see their own records and their direct team's records.</small>
                 </div>
 
                 <div id="traineePermissions" style="grid-column:1/-1; border:1px solid #dbe2ea; border-radius:12px; padding:16px; <?= (($editUser['role'] ?? '') === 'Trainee') ? '' : 'display:none;' ?>">

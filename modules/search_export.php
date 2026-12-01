@@ -43,6 +43,7 @@ if (!$searchable) {
 }
 
 $like = '%' . $q . '%';
+[$searchScopeSql, $searchScopeParams] = assigned_scope_condition('c.assigned_to');
 $results = fetch_all("
     SELECT
         c.*,
@@ -63,8 +64,9 @@ $results = fetch_all("
     LEFT JOIN companies co ON co.id = c.company_id
     LEFT JOIN users u ON u.id = c.assigned_to
     WHERE (" . implode(' OR ', $searchable) . ")
+      AND {$searchScopeSql}
     ORDER BY c.id DESC
-", array_fill(0, count($searchable), $like));
+", array_merge(array_fill(0, count($searchable), $like), $searchScopeParams));
 
 $columns = [];
 $add = static function (string $permission, string $heading, string $key) use (&$columns): void {

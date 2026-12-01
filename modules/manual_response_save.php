@@ -4,6 +4,7 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 require_once __DIR__ . '/../includes/functions.php';
 require_login();
+require_crm_write_access();
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit;
@@ -13,10 +14,7 @@ $client_id = (int) ($_POST['client_id'] ?? 0);
 $communication_by = trim($_POST['communication_by'] ?? '');
 $response = trim($_POST['response'] ?? '');
 
-$client = fetch_one(
-    "SELECT company_id FROM clients WHERE id = ?",
-    [$client_id]
-);
+$client = require_client_access($client_id);
 
 $company_id = !empty($client['company_id'])
     ? (int) $client['company_id']

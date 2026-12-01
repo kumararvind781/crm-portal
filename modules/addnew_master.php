@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../includes/functions.php';
 
 require_login();
+require_admin();
 
 $pageTitle = 'Add New';
 $pageDescription = 'Add new master data.';
@@ -12,6 +13,7 @@ $name = '';
 $master_type = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_crm_write_access();
 
     $master_type = trim($_POST['master_type'] ?? '');
     $name = trim($_POST['name'] ?? '');

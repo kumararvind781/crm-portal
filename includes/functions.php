@@ -33,51 +33,42 @@ function count_table(string $table): int {
 function get_dashboard_stats() {
     $stats = [];
 
-    // Clients
-    $row = fetch_one("SELECT COUNT(*) AS total FROM clients");
-    $stats['clients'] = (int) ($row['total'] ?? 0);
+    [$clientScope, $clientParams] = assigned_scope_condition('assigned_to');
+    [$companyScope, $companyParams] = company_scope_condition('co');
+    [$followupScope, $followupParams] = assigned_scope_condition('c.assigned_to');
 
-    // Companies
-    $row = fetch_one("SELECT COUNT(*) AS total FROM companies");
-    $stats['companies'] = (int) ($row['total'] ?? 0);
+    $row = fetch_one("SELECT COUNT(*) AS total FROM clients WHERE {$clientScope}", $clientParams);
+    $stats['clients'] = (int)($row['total'] ?? 0);
 
-    // Follow-ups by status (auto overdue)
-    // Pending = future or today
-    $row = fetch_one("
-        SELECT COUNT(*) AS total
-        FROM follow_ups
-        WHERE status = 'Pending'
-          AND DATE(followup_date) >= CURDATE()
-    ");
-    $stats['pending'] = (int) ($row['total'] ?? 0);
+    $row = fetch_one("SELECT COUNT(*) AS total FROM companies co WHERE {$companyScope}", $companyParams);
+    $stats['companies'] = (int)($row['total'] ?? 0);
 
-    // Completed = explicit status
-    $row = fetch_one("
-        SELECT COUNT(*) AS total
-        FROM follow_ups
-        WHERE status = 'Completed'
-    ");
-    $stats['completed'] = (int) ($row['total'] ?? 0);
+    $row = fetch_one("SELECT COUNT(*) AS total FROM follow_ups f INNER JOIN clients c ON c.id=f.client_id WHERE f.status='Pending' AND DATE(f.followup_date)>=CURDATE() AND {$followupScope}", $followupParams);
+    $stats['pending'] = (int)($row['total'] ?? 0);
 
-    // Overdue = pending with past date
-    $row = fetch_one("
-        SELECT COUNT(*) AS total
-        FROM follow_ups
-        WHERE status = 'Pending'
-          AND DATE(followup_date) < CURDATE()
-    ");
-    $stats['overdue'] = (int) ($row['total'] ?? 0);
+    $row = fetch_one("SELECT COUNT(*) AS total FROM follow_ups f INNER JOIN clients c ON c.id=f.client_id WHERE f.status='Completed' AND {$followupScope}", $followupParams);
+    $stats['completed'] = (int)($row['total'] ?? 0);
 
-    // Active users
-    $row = fetch_one("SELECT COUNT(*) AS total FROM users WHERE status = 'Active'");
-    $stats['users'] = (int) ($row['total'] ?? 0);
+    $row = fetch_one("SELECT COUNT(*) AS total FROM follow_ups f INNER JOIN clients c ON c.id=f.client_id WHERE f.status='Pending' AND DATE(f.followup_date)<CURDATE() AND {$followupScope}", $followupParams);
+    $stats['overdue'] = (int)($row['total'] ?? 0);
+
+    if (can_view_all_records()) {
+        $row = fetch_one("SELECT COUNT(*) AS total FROM users WHERE status='Active'");
+    } else {
+        $scopeIds = current_user_scope_ids();
+        $marks = implode(',', array_fill(0, count($scopeIds), '?'));
+        $row = fetch_one("SELECT COUNT(*) AS total FROM users WHERE status='Active' AND id IN ({$marks})", $scopeIds);
+    }
+    $stats['users'] = (int)($row['total'] ?? 0);
 
     return $stats;
 }
 function monthly_client_growth(): array {
-    return fetch_all("SELECT DATE_FORMAT(created_at, '%b') AS month_name, MONTH(created_at) AS month_num, COUNT(*) AS total FROM clients WHERE YEAR(created_at)=YEAR(CURDATE()) GROUP BY MONTH(created_at), DATE_FORMAT(created_at, '%b') ORDER BY month_num");
+    [$scopeSql, $scopeParams] = assigned_scope_condition('assigned_to');
+    return fetch_all("SELECT DATE_FORMAT(created_at, '%b') AS month_name, MONTH(created_at) AS month_num, COUNT(*) AS total FROM clients WHERE YEAR(created_at)=YEAR(CURDATE()) AND {$scopeSql} GROUP BY MONTH(created_at), DATE_FORMAT(created_at, '%b') ORDER BY month_num", $scopeParams);
 }
 function recent_clients(int $limit = 6): array {
+    [$scopeSql, $scopeParams] = assigned_scope_condition('c.assigned_to');
     return fetch_all("
         SELECT
             c.*,
@@ -88,11 +79,13 @@ function recent_clients(int $limit = 6): array {
         FROM clients c
         LEFT JOIN companies comp ON comp.id = c.company_id
         LEFT JOIN users u ON u.id = c.assigned_to
+        WHERE {$scopeSql}
         ORDER BY c.id DESC
         LIMIT {$limit}
-    ");
+    ", $scopeParams);
 }
 function upcoming_followups(int $limit = 5): array {
+    [$scopeSql, $scopeParams] = assigned_scope_condition('c.assigned_to');
     return fetch_all("
         SELECT
             f.*,
@@ -100,12 +93,13 @@ function upcoming_followups(int $limit = 5): array {
         FROM follow_ups f
         INNER JOIN clients c
             ON c.id = f.client_id
-        WHERE
+        WHERE {$scopeSql}
+          AND (
             f.status = 'Overdue'
             OR (
                 f.status = 'Pending'
                 AND f.followup_date >= NOW()
-            )
+            ))
         ORDER BY
             CASE
                 WHEN f.status = 'Overdue' THEN 1
@@ -115,7 +109,7 @@ function upcoming_followups(int $limit = 5): array {
             f.followup_date ASC,
             f.id ASC
         LIMIT {$limit}
-    ");
+    ", $scopeParams);
 }
 function status_badge_class(string $status): string {
     return match ($status) {
@@ -144,31 +138,139 @@ function is_admin(): bool {
     return ($_SESSION['user']['role'] ?? '') === 'Super Admin';
 }
 
-/** Super Admin and Manager have global record visibility. */
+/** Current authenticated user ID. */
 function current_user_id(): int {
     return (int)($_SESSION['user']['id'] ?? 0);
 }
 
-function can_view_all_records(): bool {
-    $role = (string)($_SESSION['user']['role'] ?? '');
-    return in_array($role, ['Super Admin', 'Manager'], true);
+function current_user_role(): string {
+    return (string)($_SESSION['user']['role'] ?? '');
 }
 
-/** Return only a Client currently assigned to this user (unless global role). */
+/** Super Admin and Manager have global record visibility. */
+function can_view_all_records(): bool {
+    return in_array(current_user_role(), ['Super Admin', 'Manager'], true);
+}
+
+/**
+ * Return the user IDs whose records are visible to the current user.
+ * Team Leaders see their own assignments and direct reports only.
+ * Executives and Trainees see only their own assignments.
+ */
+function current_user_scope_ids(): array {
+    static $ids = null;
+    if ($ids !== null) return $ids;
+
+    $uid = current_user_id();
+    if ($uid <= 0) return $ids = [];
+
+    $ids = [$uid];
+    if (current_user_role() === 'Team Leader') {
+        try {
+            $rows = fetch_all(
+                "SELECT id FROM users WHERE reports_to_user_id = ?",
+                [$uid]
+            );
+            foreach ($rows as $row) {
+                $id = (int)($row['id'] ?? 0);
+                if ($id > 0) $ids[] = $id;
+            }
+        } catch (Throwable $e) {
+            // Fail closed if the reporting-line migration has not been applied.
+        }
+    }
+    return $ids = array_values(array_unique($ids));
+}
+
+/** Build a parameterized assignment condition for a table column. */
+function assigned_scope_condition(string $qualifiedColumn): array {
+    if (can_view_all_records()) return ['1=1', []];
+
+    // Only accept a simple SQL identifier (optionally table-qualified).
+    if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?$/', $qualifiedColumn)) {
+        throw new InvalidArgumentException('Invalid assignment column.');
+    }
+
+    $ids = current_user_scope_ids();
+    if (!$ids) return ['1=0', []];
+
+    return [
+        $qualifiedColumn . ' IN (' . implode(',', array_fill(0, count($ids), '?')) . ')',
+        $ids
+    ];
+}
+
+/** A company is visible if assigned to the user/team or linked to an assigned client. */
+function company_scope_condition(string $companyAlias = 'co'): array {
+    if (can_view_all_records()) return ['1=1', []];
+
+    $ids = current_user_scope_ids();
+    if (!$ids) return ['1=0', []];
+
+    $marks = implode(',', array_fill(0, count($ids), '?'));
+    $sql = "(
+        {$companyAlias}.assigned_to IN ({$marks})
+        OR EXISTS (
+            SELECT 1 FROM clients scoped_client
+            WHERE scoped_client.assigned_to IN ({$marks})
+              AND (
+                    scoped_client.company_id = {$companyAlias}.id
+                    OR scoped_client.id IN (
+                        SELECT coc.client_id FROM client_old_companies coc
+                        WHERE coc.company_id = {$companyAlias}.id
+                    )
+              )
+        )
+    )";
+    return [$sql, array_merge($ids, $ids)];
+}
+
+/** Check a record assignment against the current user's scope. */
+function can_access_assigned_record($assignedTo): bool {
+    if (can_view_all_records()) return true;
+    $assignedTo = (int)$assignedTo;
+    return $assignedTo > 0 && in_array($assignedTo, current_user_scope_ids(), true);
+}
+
+/** Require access to a Client currently assigned to this user/team. */
 function require_client_access(int $clientId): ?array {
     if ($clientId <= 0) {
         redirect_path('modules/clients.php');
     }
 
-    $client = can_view_all_records()
-        ? fetch_one('SELECT * FROM clients WHERE id = ?', [$clientId])
-        : fetch_one('SELECT * FROM clients WHERE id = ? AND assigned_to = ?', [$clientId, current_user_id()]);
+    if (can_view_all_records()) {
+        $client = fetch_one('SELECT * FROM clients WHERE id = ?', [$clientId]);
+    } else {
+        [$scopeSql, $scopeParams] = assigned_scope_condition('assigned_to');
+        $client = fetch_one(
+            "SELECT * FROM clients WHERE id = ? AND {$scopeSql}",
+            array_merge([$clientId], $scopeParams)
+        );
+    }
 
     if (!$client) {
-        $_SESSION['error'] = 'Client not found or it is no longer assigned to your account.';
+        http_response_code(404);
+        $_SESSION['error'] = 'Client not found or you do not have access to this record.';
         redirect_path('modules/clients.php');
     }
     return $client;
+}
+
+/** Require access to a Company assigned to this user/team or linked to an assigned client. */
+function require_company_access(int $companyId): ?array {
+    if ($companyId <= 0) redirect_path('modules/company_list.php');
+
+    [$scopeSql, $scopeParams] = company_scope_condition('co');
+    $company = fetch_one(
+        "SELECT co.* FROM companies co WHERE co.id = ? AND {$scopeSql}",
+        array_merge([$companyId], $scopeParams)
+    );
+    if (!$company) {
+        http_response_code(404);
+        $_SESSION['error'] = 'Company not found or you do not have access to this record.';
+        redirect_path('modules/company_list.php');
+    }
+    return $company;
 }
 
 if (is_admin()) {
@@ -177,6 +279,15 @@ if (is_admin()) {
 function require_admin(): void {
     if (!is_admin()) redirect_path('index.php');
 }
+
+/** Trainee accounts have read-only CRM access. */
+function require_crm_write_access(): void {
+    if (current_user_role() === 'Trainee') {
+        http_response_code(403);
+        exit('Access denied: Trainee accounts have read-only CRM access.');
+    }
+}
+
 function delete_file_if_exists(?string $path): void {
     if (!$path) return;
     $full = __DIR__ . '/../' . ltrim($path, '/');

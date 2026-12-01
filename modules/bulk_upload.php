@@ -143,9 +143,109 @@ function bu_allowed_enum(string $value, array $allowed, string $default): string
     return in_array($value, $allowed, true) ? $value : $default;
 }
 
+/** Resolve an Excel Assigned To value to an active CRM user.
+ * Accepts an exact user name or email address. Duplicate names are rejected
+ * so the importer never assigns a record to the wrong person.
+ */
+function bu_resolve_assigned_user(PDO $pdo, string $value): array {
+    $value = trim($value);
+    if ($value === '') {
+        return ['id' => null, 'label' => 'Unassigned', 'error' => ''];
+    }
+
+    static $users = null;
+    if ($users === null) {
+        $users = $pdo->query("SELECT id, name, email FROM users WHERE status = 'Active'")->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    $needle = bu_norm($value);
+    $matches = [];
+    foreach ($users as $user) {
+        if (bu_norm($user['email'] ?? '') === $needle || bu_norm($user['name'] ?? '') === $needle) {
+            $matches[(int)$user['id']] = $user;
+        }
+    }
+
+    if (count($matches) === 1) {
+        $user = array_values($matches)[0];
+        return ['id' => (int)$user['id'], 'label' => (string)$user['name'], 'error' => ''];
+    }
+    if (count($matches) > 1) {
+        return ['id' => null, 'label' => $value, 'error' => 'More than one active user has this name. Enter the user email address instead.'];
+    }
+
+    return ['id' => null, 'label' => $value, 'error' => 'No active CRM user matched this Assigned To value. Enter an exact user name or email address.'];
+}
+
+
+function bu_make_preview(PDO $pdo, array $companyRows, array $clientRows): array {
+    $companyMap = [];
+    $existing = $pdo->query("SELECT id, company_name FROM companies")->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($existing as $co) $companyMap[bu_norm($co['company_name'])] = (int)$co['id'];
+
+    $companyPreview = [];
+    foreach ($companyRows as $i => $r) {
+        $name = bu_val($r, 'company_name');
+        $key = bu_norm($name);
+        $assignedValue = bu_val($r, 'assigned_to', bu_val($r, 'assigned to'));
+        $assignedUser = bu_resolve_assigned_user($pdo, $assignedValue);
+        if ($name === '') {
+            $companyPreview[] = ['row'=>$i+2, 'name'=>'', 'assigned'=>$assignedUser['label'], 'status'=>'SKIP', 'reason'=>'Company name is required.'];
+        } elseif ($assignedUser['error'] !== '') {
+            $companyPreview[] = ['row'=>$i+2, 'name'=>$name, 'assigned'=>$assignedValue, 'status'=>'SKIP', 'reason'=>'Assigned To: ' . $assignedUser['error']];
+        } elseif (isset($companyMap[$key])) {
+            $companyPreview[] = ['row'=>$i+2, 'name'=>$name, 'assigned'=>$assignedUser['label'], 'status'=>'SKIP', 'reason'=>'Company already exists in CRM or is duplicated in this workbook. Existing company will be used for client linking.'];
+        } else {
+            $companyPreview[] = ['row'=>$i+2, 'name'=>$name, 'assigned'=>$assignedUser['label'], 'status'=>'ADD', 'reason'=>'Ready to add.'];
+            $companyMap[$key] = 0; // Reserved for a new company in this workbook.
+        }
+    }
+
+    $clientPreview = [];
+    $seen = [];
+    $dupeCheck = $pdo->prepare("SELECT id FROM clients WHERE company_id = :company_id AND (phone = :phone OR (:email1 <> '' AND (email = :email2 OR email_id = :email3))) LIMIT 1");
+    foreach ($clientRows as $i => $r) {
+        $companyName = bu_val($r, 'company');
+        $clientName = bu_val($r, 'name');
+        if ($clientName === '') $clientName = trim(bu_val($r, 'first_name') . ' ' . bu_val($r, 'last_name'));
+        $phone = bu_val($r, 'phone', bu_val($r, 'phone_number', bu_val($r, 'business_phone')));
+        $email = bu_val($r, 'email', bu_val($r, 'email_id'));
+        $reason = '';
+        $assignedValue = bu_val($r, 'assigned_to', bu_val($r, 'assigned to'));
+        $assignedUser = bu_resolve_assigned_user($pdo, $assignedValue);
+        if ($assignedUser['error'] !== '') {
+            $reason = 'Assigned To: ' . $assignedUser['error'];
+        } elseif ($companyName === '' || $clientName === '' || $phone === '') {
+            $reason = 'Required field missing: name, company and phone are required.';
+        } else {
+            $companyKey = bu_norm($companyName);
+            if (!array_key_exists($companyKey, $companyMap)) {
+                $reason = 'Company "' . $companyName . '" was not found in the Companies sheet or CRM.';
+            } else {
+                $companyId = (int)$companyMap[$companyKey];
+                $phoneKey = $companyKey . '|PHONE|' . bu_norm($phone);
+                $emailKey = $companyKey . '|EMAIL|' . bu_norm($email);
+                if (isset($seen[$phoneKey]) || ($email !== '' && isset($seen[$emailKey]))) {
+                    $reason = 'Duplicate client in this uploaded workbook (same company, phone and/or email).';
+                } else {
+                    $seen[$phoneKey] = true;
+                    if ($email !== '') $seen[$emailKey] = true;
+                    if ($companyId > 0) {
+                        $dupeCheck->execute([':company_id'=>$companyId, ':phone'=>$phone, ':email1'=>$email, ':email2'=>$email, ':email3'=>$email]);
+                        if ($dupeCheck->fetchColumn()) $reason = 'A client with the same phone number or email already exists in this company in CRM.';
+                    }
+                }
+            }
+        }
+        $clientPreview[] = ['row'=>$i+2, 'name'=>$clientName, 'company'=>$companyName, 'phone'=>$phone, 'email'=>$email, 'assigned'=>$assignedUser['label'], 'status'=>$reason === '' ? 'ADD' : 'SKIP', 'reason'=>$reason === '' ? 'Ready to import.' : $reason];
+    }
+    return ['companies'=>$companyPreview, 'clients'=>$clientPreview];
+}
+
 $message = '';
 $errors = [];
 $stats = ['companies_added' => 0, 'companies_skipped' => 0, 'clients_added' => 0, 'clients_skipped' => 0];
+$preview = $_SESSION['bulk_upload_preview'] ?? null;
 
 if (isset($_GET['export'])) {
     $type = (string)$_GET['export'];
@@ -185,175 +285,128 @@ if (isset($_GET['export'])) {
     exit;
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['import_workbook'])) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!hash_equals($csrf, (string)($_POST['csrf'] ?? ''))) {
         $errors[] = 'Security token expired. Refresh the page and try again.';
-    } elseif (!isset($_FILES['workbook']) || ($_FILES['workbook']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
-        $errors[] = 'Please select a valid .xlsx workbook.';
-    } else {
-        $file = $_FILES['workbook'];
-        $ext = strtolower(pathinfo((string)$file['name'], PATHINFO_EXTENSION));
-        if ($ext !== 'xlsx') {
-            $errors[] = 'Only .xlsx Excel workbooks are supported.';
-        } elseif (($file['size'] ?? 0) > 10 * 1024 * 1024) {
-            $errors[] = 'Maximum upload size is 10 MB.';
+    } elseif (isset($_POST['cancel_import'])) {
+        unset($_SESSION['bulk_upload_data'], $_SESSION['bulk_upload_preview']);
+        $preview = null;
+        $message = 'Upload cancelled. No records were imported.';
+    } elseif (isset($_POST['preview_workbook'])) {
+        if (!isset($_FILES['workbook']) || ($_FILES['workbook']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            $errors[] = 'Please select a valid .xlsx workbook.';
+        } else {
+            $file = $_FILES['workbook'];
+            $ext = strtolower(pathinfo((string)$file['name'], PATHINFO_EXTENSION));
+            if ($ext !== 'xlsx') $errors[] = 'Only .xlsx Excel workbooks are supported.';
+            elseif (($file['size'] ?? 0) > 10 * 1024 * 1024) $errors[] = 'Maximum upload size is 10 MB.';
+            else {
+                try {
+                    $sheets = bu_read_xlsx($file['tmp_name']);
+                    $companySheet = $sheets['Companies'] ?? $sheets['companies'] ?? null;
+                    $clientSheet = $sheets['Clients'] ?? $sheets['clients'] ?? null;
+                    if ($companySheet === null || $clientSheet === null) throw new RuntimeException('Workbook must contain two sheets named Companies and Clients.');
+                    $companyRows = bu_sheet_records($companySheet);
+                    $clientRows = bu_sheet_records($clientSheet);
+                    if (!$companyRows && !$clientRows) throw new RuntimeException('Both sheets are empty.');
+                    $_SESSION['bulk_upload_data'] = ['companies'=>$companyRows, 'clients'=>$clientRows, 'filename'=>$file['name']];
+                    $_SESSION['bulk_upload_preview'] = bu_make_preview($pdo, $companyRows, $clientRows);
+                    $preview = $_SESSION['bulk_upload_preview'];
+                } catch (Throwable $e) {
+                    $errors[] = $e->getMessage();
+                }
+            }
+        }
+    } elseif (isset($_POST['confirm_import'])) {
+        $staged = $_SESSION['bulk_upload_data'] ?? null;
+        if (!$staged) {
+            $errors[] = 'No pending upload found. Please upload the workbook again.';
         } else {
             try {
-                $sheets = bu_read_xlsx($file['tmp_name']);
-                $companySheet = $sheets['Companies'] ?? $sheets['companies'] ?? $sheets['Sheet1'] ?? null;
-                $clientSheet = $sheets['Clients'] ?? $sheets['clients'] ?? null;
-                if ($companySheet === null || $clientSheet === null) {
-                    throw new RuntimeException('Workbook must contain two sheets named Companies and Clients. Download the template below.');
-                }
-
-                $companyRows = bu_sheet_records($companySheet);
-                $clientRows = bu_sheet_records($clientSheet);
-                if (!$companyRows && !$clientRows) {
-                    throw new RuntimeException('Both sheets are empty. Add data below the header row and upload again.');
-                }
-
+                $companyRows = $staged['companies'];
+                $clientRows = $staged['clients'];
                 $pdo->beginTransaction();
-
-                // Existing company lookup (case-insensitive after normalization).
                 $companyMap = [];
                 $existing = $pdo->query("SELECT id, company_name FROM companies")->fetchAll(PDO::FETCH_ASSOC);
                 foreach ($existing as $co) $companyMap[bu_norm($co['company_name'])] = (int)$co['id'];
 
-                $companyInsert = $pdo->prepare("
-                    INSERT INTO companies
-                    (company_name, address, city, state, country, pincode, website, company_email, company_phone, linkedin, industry, systems_used, prospect, lead_source, assigned_to, status, remarks, created_by)
-                    VALUES
-                    (:company_name, :address, :city, :state, :country, :pincode, :website, :company_email, :company_phone, :linkedin, :industry, :systems_used, :prospect, :lead_source, :assigned_to, :status, :remarks, :created_by)
-                ");
-
+                $companyInsert = $pdo->prepare("INSERT INTO companies (company_name,address,city,state,country,pincode,website,company_email,company_phone,linkedin,industry,systems_used,prospect,lead_source,assigned_to,status,remarks,created_by) VALUES (:company_name,:address,:city,:state,:country,:pincode,:website,:company_email,:company_phone,:linkedin,:industry,:systems_used,:prospect,:lead_source,:assigned_to,:status,:remarks,:created_by)");
                 $currentUserId = (int)($_SESSION['user']['id'] ?? 0);
                 foreach ($companyRows as $i => $r) {
                     $companyName = bu_val($r, 'company_name');
-                    if ($companyName === '') {
-                        $stats['companies_skipped']++;
-                        $errors[] = 'Companies row ' . ($i + 2) . ': company_name is required.';
-                        continue;
-                    }
+                    if ($companyName === '') { $stats['companies_skipped']++; continue; }
                     $key = bu_norm($companyName);
-                    if (isset($companyMap[$key])) {
-                        $stats['companies_skipped']++;
-                        continue;
-                    }
-                    $prospect = bu_allowed_enum(bu_val($r, 'prospect', 'Warm'), ['Hot', 'Warm', 'Cold'], 'Warm');
-                    $status = bu_allowed_enum(bu_val($r, 'status', 'Active'), ['Active', 'Pending', 'Inactive'], 'Active');
-                    $assigned = bu_val($r, 'assigned_to');
-                    $assigned = ($assigned !== '' && ctype_digit($assigned)) ? (int)$assigned : null;
+                    if (isset($companyMap[$key])) { $stats['companies_skipped']++; continue; }
+                    $assigned = bu_val($r, 'assigned_to', bu_val($r, 'assigned to'));
+                    $assignedUser = bu_resolve_assigned_user($pdo, $assigned);
+                    if ($assignedUser['error'] !== '') { $stats['companies_skipped']++; continue; }
                     $createdBy = bu_val($r, 'created_by');
-                    $createdBy = ($createdBy !== '' && ctype_digit($createdBy)) ? (int)$createdBy : ($currentUserId ?: null);
-
                     $companyInsert->execute([
-                        ':company_name' => $companyName,
-                        ':address' => bu_val($r, 'address') ?: null,
-                        ':city' => bu_val($r, 'city') ?: null,
-                        ':state' => bu_val($r, 'state', bu_val($r, 'state/province')) ?: null,
-                        ':country' => bu_val($r, 'country') ?: null,
-                        ':pincode' => bu_val($r, 'pincode') ?: null,
-                        ':website' => bu_val($r, 'website') ?: null,
-                        ':company_email' => bu_val($r, 'company_email') ?: null,
-                        ':company_phone' => bu_val($r, 'company_phone') ?: null,
-                        ':linkedin' => bu_val($r, 'linkedin') ?: null,
-                        ':industry' => bu_val($r, 'industry') ?: null,
-                        ':systems_used' => bu_val($r, 'systems_used') ?: null,
-                        ':prospect' => $prospect,
-                        ':lead_source' => bu_val($r, 'lead_source') ?: null,
-                        ':assigned_to' => $assigned,
-                        ':status' => $status,
-                        ':remarks' => bu_val($r, 'remarks') ?: null,
-                        ':created_by' => $createdBy,
+                        ':company_name'=>$companyName, ':address'=>bu_val($r,'address') ?: null,
+                        ':city'=>bu_val($r,'city') ?: null, ':state'=>bu_val($r,'state',bu_val($r,'state/province')) ?: null,
+                        ':country'=>bu_val($r,'country') ?: null, ':pincode'=>bu_val($r,'pincode') ?: null,
+                        ':website'=>bu_val($r,'website') ?: null, ':company_email'=>bu_val($r,'company_email') ?: null,
+                        ':company_phone'=>bu_val($r,'company_phone') ?: null, ':linkedin'=>bu_val($r,'linkedin') ?: null,
+                        ':industry'=>bu_val($r,'industry') ?: null, ':systems_used'=>bu_val($r,'systems_used') ?: null,
+                        ':prospect'=>bu_allowed_enum(bu_val($r,'prospect','Warm'),['Hot','Warm','Cold'],'Warm'),
+                        ':lead_source'=>bu_val($r,'lead_source') ?: null,
+                        ':assigned_to'=>$assignedUser['id'],
+                        ':status'=>bu_allowed_enum(bu_val($r,'status','Active'),['Active','Pending','Inactive'],'Active'),
+                        ':remarks'=>bu_val($r,'remarks') ?: null,
+                        ':created_by'=>($createdBy !== '' && ctype_digit($createdBy)) ? (int)$createdBy : ($currentUserId ?: null)
                     ]);
-                    $newId = (int)$pdo->lastInsertId();
-                    $companyMap[$key] = $newId;
+                    $companyMap[$key] = (int)$pdo->lastInsertId();
                     $stats['companies_added']++;
                 }
 
-                $clientInsert = $pdo->prepare("
-                    INSERT INTO clients
-                    (name, salutation, first_name, last_name, designation, person_address, company_id, person_city, person_country, email_id, business_email, phone_number, business_phone, whatsapp_number, photo, linkedin_profile_url, visiting_card, events_met_at, referred_by_name, referred_by_company, referred_by_number, referred_by_email, company, phone, email, status, assigned_to, notes)
-                    VALUES
-                    (:name, :salutation, :first_name, :last_name, :designation, :person_address, :company_id, :person_city, :person_country, :email_id, :business_email, :phone_number, :business_phone, :whatsapp_number, :photo, :linkedin_profile_url, :visiting_card, :events_met_at, :referred_by_name, :referred_by_company, :referred_by_number, :referred_by_email, :company, :phone, :email, :status, :assigned_to, :notes)
-                ");
-                $dupeCheck = $pdo->prepare("
-                    SELECT id FROM clients
-                    WHERE company_id = :company_id
-                      AND (phone = :phone OR (:email1 <> '' AND (email = :email2 OR email_id = :email3)))
-                    LIMIT 1
-                ");
-
+                $clientInsert = $pdo->prepare("INSERT INTO clients (name,salutation,first_name,last_name,designation,person_address,company_id,person_city,person_country,email_id,business_email,phone_number,business_phone,whatsapp_number,photo,linkedin_profile_url,visiting_card,events_met_at,referred_by_name,referred_by_company,referred_by_number,referred_by_email,company,phone,email,status,assigned_to,notes) VALUES (:name,:salutation,:first_name,:last_name,:designation,:person_address,:company_id,:person_city,:person_country,:email_id,:business_email,:phone_number,:business_phone,:whatsapp_number,:photo,:linkedin_profile_url,:visiting_card,:events_met_at,:referred_by_name,:referred_by_company,:referred_by_number,:referred_by_email,:company,:phone,:email,:status,:assigned_to,:notes)");
+                $dupeCheck = $pdo->prepare("SELECT id FROM clients WHERE company_id=:company_id AND (phone=:phone OR (:email1<>'' AND (email=:email2 OR email_id=:email3))) LIMIT 1");
                 foreach ($clientRows as $i => $r) {
-                    $companyName = bu_val($r, 'company');
-                    $clientName = bu_val($r, 'name');
-                    if ($clientName === '') {
-                        $clientName = trim(bu_val($r, 'first_name') . ' ' . bu_val($r, 'last_name'));
-                    }
-                    $phone = bu_val($r, 'phone', bu_val($r, 'phone_number', bu_val($r, 'business_phone')));
-                    if ($companyName === '' || $clientName === '' || $phone === '') {
-                        $stats['clients_skipped']++;
-                        $errors[] = 'Clients row ' . ($i + 2) . ': name, company and phone are required.';
-                        continue;
-                    }
+                    $companyName = bu_val($r,'company');
+                    $clientName = bu_val($r,'name');
+                    if ($clientName === '') $clientName = trim(bu_val($r,'first_name').' '.bu_val($r,'last_name'));
+                    $phone = bu_val($r,'phone',bu_val($r,'phone_number',bu_val($r,'business_phone')));
+                    if ($companyName === '' || $clientName === '' || $phone === '') { $stats['clients_skipped']++; continue; }
                     $companyId = $companyMap[bu_norm($companyName)] ?? null;
-                    if (!$companyId) {
-                        $stats['clients_skipped']++;
-                        $errors[] = 'Clients row ' . ($i + 2) . ': company "' . $companyName . '" was not found in the Companies sheet or database.';
-                        continue;
-                    }
-                    $email = bu_val($r, 'email', bu_val($r, 'email_id'));
-                    $dupeCheck->execute([
-                        ':company_id' => $companyId,
-                        ':phone' => $phone,
-                        ':email1' => $email,
-                        ':email2' => $email,
-                        ':email3' => $email
-                    ]);
-                    if ($dupeCheck->fetchColumn()) {
-                        $stats['clients_skipped']++;
-                        continue;
-                    }
-
-                    $status = bu_allowed_enum(bu_val($r, 'status', 'Active'), ['Active', 'Pending', 'Qualified', 'Inactive'], 'Active');
-                    $assigned = bu_val($r, 'assigned_to');
-                    $assigned = ($assigned !== '' && ctype_digit($assigned)) ? (int)$assigned : null;
-
+                    if (!$companyId) { $stats['clients_skipped']++; continue; }
+                    $email = bu_val($r,'email',bu_val($r,'email_id'));
+                    $dupeCheck->execute([':company_id'=>$companyId,':phone'=>$phone,':email1'=>$email,':email2'=>$email,':email3'=>$email]);
+                    if ($dupeCheck->fetchColumn()) { $stats['clients_skipped']++; continue; }
+                    $assigned = bu_val($r, 'assigned_to', bu_val($r, 'assigned to'));
+                    $assignedUser = bu_resolve_assigned_user($pdo, $assigned);
+                    if ($assignedUser['error'] !== '') { $stats['clients_skipped']++; continue; }
                     $clientInsert->execute([
-                        ':name' => $clientName,
-                        ':salutation' => bu_val($r, 'salutation') ?: null,
-                        ':first_name' => bu_val($r, 'first_name') ?: null,
-                        ':last_name' => bu_val($r, 'last_name') ?: null,
-                        ':designation' => bu_val($r, 'designation') ?: null,
-                        ':person_address' => bu_val($r, 'person_address') ?: null,
-                        ':company_id' => $companyId,
-                        ':person_city' => bu_val($r, 'person_city') ?: null,
-                        ':person_country' => bu_val($r, 'person_country') ?: null,
-                        ':email_id' => bu_val($r, 'email_id', $email) ?: null,
-                        ':business_email' => bu_val($r, 'business_email') ?: null,
-                        ':phone_number' => bu_val($r, 'phone_number', $phone) ?: null,
-                        ':business_phone' => bu_val($r, 'business_phone') ?: null,
-                        ':whatsapp_number' => bu_val($r, 'whatsapp_number') ?: null,
-                        ':photo' => bu_val($r, 'photo') ?: null,
-                        ':linkedin_profile_url' => bu_val($r, 'linkedin_profile_url') ?: null,
-                        ':visiting_card' => bu_val($r, 'visiting_card') ?: null,
-                        ':events_met_at' => bu_val($r, 'events_met_at') ?: null,
-                        ':referred_by_name' => bu_val($r, 'referred_by_name') ?: null,
-                        ':referred_by_company' => bu_val($r, 'referred_by_company') ?: null,
-                        ':referred_by_number' => bu_val($r, 'referred_by_number') ?: null,
-                        ':referred_by_email' => bu_val($r, 'referred_by_email') ?: null,
-                        ':company' => $companyName,
-                        ':phone' => $phone,
-                        ':email' => $email ?: null,
-                        ':status' => $status,
-                        ':assigned_to' => $assigned,
-                        ':notes' => bu_val($r, 'notes') ?: null,
+                        ':name'=>$clientName, ':salutation'=>bu_val($r,'salutation') ?: null,
+                        ':first_name'=>bu_val($r,'first_name') ?: null, ':last_name'=>bu_val($r,'last_name') ?: null,
+                        ':designation'=>bu_val($r,'designation') ?: null, ':person_address'=>bu_val($r,'person_address') ?: null,
+                        ':company_id'=>$companyId, ':person_city'=>bu_val($r,'person_city') ?: null,
+                        ':person_country'=>bu_val($r,'person_country') ?: null, ':email_id'=>bu_val($r,'email_id',$email) ?: null,
+                        ':business_email'=>bu_val($r,'business_email') ?: null, ':phone_number'=>bu_val($r,'phone_number',$phone) ?: null,
+                        ':business_phone'=>bu_val($r,'business_phone') ?: null, ':whatsapp_number'=>bu_val($r,'whatsapp_number') ?: null,
+                        ':photo'=>bu_val($r,'photo') ?: null, ':linkedin_profile_url'=>bu_val($r,'linkedin_profile_url') ?: null,
+                        ':visiting_card'=>bu_val($r,'visiting_card') ?: null, ':events_met_at'=>bu_val($r,'events_met_at') ?: null,
+                        ':referred_by_name'=>bu_val($r,'referred_by_name') ?: null, ':referred_by_company'=>bu_val($r,'referred_by_company') ?: null,
+                        ':referred_by_number'=>bu_val($r,'referred_by_number') ?: null, ':referred_by_email'=>bu_val($r,'referred_by_email') ?: null,
+                        ':company'=>$companyName, ':phone'=>$phone, ':email'=>$email ?: null,
+                        ':status'=>bu_allowed_enum(bu_val($r,'status','Active'),['Active','Pending','Qualified','Inactive'],'Active'),
+                        ':assigned_to'=>$assignedUser['id'],
+                        ':notes'=>bu_val($r,'notes') ?: null
                     ]);
+
+                    // Keep the parent company assigned to the same user as the imported client.
+                    // If several clients under one company have different assignees, the last
+                    // successfully imported client determines the company's assigned user.
+                    if (!empty($assignedUser['id'])) {
+                        $companyAssign = $pdo->prepare('UPDATE companies SET assigned_to = ? WHERE id = ?');
+                        $companyAssign->execute([(int)$assignedUser['id'], (int)$companyId]);
+                    }
+
                     $stats['clients_added']++;
                 }
-
                 $pdo->commit();
-                $message = 'Import completed. Existing duplicate records were skipped.';
+                unset($_SESSION['bulk_upload_data'], $_SESSION['bulk_upload_preview']);
+                $preview = null;
+                $message = 'Import completed. Review the summary below.';
             } catch (Throwable $e) {
                 if ($pdo->inTransaction()) $pdo->rollBack();
                 $errors[] = $e->getMessage();
@@ -391,6 +444,15 @@ include __DIR__ . '/../includes/sidebar.php';
         .bu-stat{background:#f7faf8;border:1px solid #e4ece8;border-radius:9px;padding:12px 15px;min-width:145px;font-size:13px;color:#6b7b77}
         .bu-stat strong{display:block;color:#18312c;font-size:20px;margin-bottom:3px}
         .bu-note{font-size:12px;color:#6b7b77;margin-top:13px;line-height:1.6}
+        .bu-modal-backdrop{position:fixed;inset:0;z-index:9999;background:rgba(12,28,23,.58);display:flex;align-items:center;justify-content:center;padding:20px}
+        .bu-modal{width:min(1200px,96vw);max-height:92vh;overflow:auto;margin:0;box-shadow:0 20px 70px rgba(0,0,0,.25)}
+        .bu-table{width:100%;border-collapse:collapse;font-size:13px;min-width:760px}
+        .bu-table th,.bu-table td{padding:10px 11px;border-bottom:1px solid #e7eeea;text-align:left;vertical-align:top}
+        .bu-table th{background:#f5f9f7;color:#38534a;font-weight:700;white-space:nowrap}
+        .bu-status{display:inline-block;padding:4px 9px;border-radius:20px;font-size:11px;font-weight:700}
+        .bu-status.is-add{background:#e7f6ed;color:#167044}
+        .bu-status.is-skip{background:#fff0e9;color:#a34422}
+
         @media(max-width:650px){.bu-wrap{margin:20px auto;padding:0 13px}.bu-head{align-items:flex-start;flex-direction:column}.bu-card{padding:17px}}
     </style>
 
@@ -425,11 +487,56 @@ include __DIR__ . '/../includes/sidebar.php';
                 <div class="bu-alert bu-error"><?= bu_h($error) ?></div>
             <?php endforeach; ?>
 
+
+            <?php if (is_array($preview)): ?>
+                <div class="bu-modal-backdrop"><section class="bu-card bu-modal">
+                    <h3>Import Preview — <?= bu_h($_SESSION['bulk_upload_data']['filename'] ?? 'Selected workbook') ?></h3>
+                    <p class="bu-help">Nothing has been saved yet. Review the rows below. Only rows marked <b>ADD</b> will be imported. Rows marked <b>SKIP</b> show the reason.</p>
+                    <div class="bu-stats">
+                        <div class="bu-stat"><strong><?= count(array_filter($preview['companies'], fn($x) => $x['status']==='ADD')) ?></strong>Companies to add</div>
+                        <div class="bu-stat"><strong><?= count(array_filter($preview['companies'], fn($x) => $x['status']==='SKIP')) ?></strong>Companies skipped</div>
+                        <div class="bu-stat"><strong><?= count(array_filter($preview['clients'], fn($x) => $x['status']==='ADD')) ?></strong>Clients to import</div>
+                        <div class="bu-stat"><strong><?= count(array_filter($preview['clients'], fn($x) => $x['status']==='SKIP')) ?></strong>Clients to skip</div>
+                    </div>
+                    <h3 style="margin-top:22px">Client-wise Import Status</h3>
+                    <div style="overflow-x:auto">
+                    <table class="bu-table">
+                        <thead><tr><th>Excel Row</th><th>Client</th><th>Company</th><th>Phone</th><th>Email</th><th>Assigned To</th><th>Status</th><th>Reason</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($preview['clients'] as $item): ?>
+                            <tr>
+                                <td><?= (int)$item['row'] ?></td><td><?= bu_h($item['name']) ?></td>
+                                <td><?= bu_h($item['company']) ?></td><td><?= bu_h($item['phone']) ?></td>
+                                <td><?= bu_h($item['email']) ?></td><td><?= bu_h($item['assigned'] ?? 'Unassigned') ?></td>
+                                <td><span class="bu-status <?= $item['status']==='ADD'?'is-add':'is-skip' ?>"><?= bu_h($item['status']) ?></span></td>
+                                <td><?= bu_h($item['reason']) ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                    </div>
+                    <details style="margin-top:18px">
+                        <summary style="cursor:pointer;font-weight:600">View company import details</summary>
+                        <div style="overflow-x:auto;margin-top:10px">
+                        <table class="bu-table"><thead><tr><th>Excel Row</th><th>Company</th><th>Assigned To</th><th>Status</th><th>Reason</th></tr></thead><tbody>
+                        <?php foreach ($preview['companies'] as $item): ?>
+                            <tr><td><?= (int)$item['row'] ?></td><td><?= bu_h($item['name']) ?></td><td><?= bu_h($item['assigned'] ?? 'Unassigned') ?></td><td><span class="bu-status <?= $item['status']==='ADD'?'is-add':'is-skip' ?>"><?= bu_h($item['status']) ?></span></td><td><?= bu_h($item['reason']) ?></td></tr>
+                        <?php endforeach; ?>
+                        </tbody></table></div>
+                    </details>
+                    <form method="post" class="bu-actions" onsubmit="return confirm('Are you sure you want to import the ADD records into CRM?');">
+                        <input type="hidden" name="csrf" value="<?= bu_h($csrf) ?>">
+                        <button class="bu-btn" type="submit" name="confirm_import" value="1">Confirm &amp; Import to CRM</button>
+                        <button class="bu-btn secondary" type="submit" name="cancel_import" value="1" formnovalidate>Cancel Upload</button>
+                    </form>
+                </section></div>
+            <?php endif; ?>
+
             <section class="bu-card">
                 <h3><i class="fa-solid fa-file-excel"></i> Upload Excel Workbook</h3>
                 <p class="bu-help">
                     Select one .xlsx file containing two sheets named <b>Companies</b> and <b>Clients</b>.
-                    Companies are processed first, then each client is linked using the company name.
+                    Companies are processed first, then each client is linked using the company name. The <b>assigned_to</b> column accepts an active CRM user name or email address.
                 </p>
 
                 <form method="post" enctype="multipart/form-data">
@@ -441,7 +548,7 @@ include __DIR__ . '/../includes/sidebar.php';
                         <div class="bu-note">Maximum file size: 10 MB. Only .xlsx is supported.</div>
                     </div>
                     <div class="bu-actions">
-                        <button class="bu-btn" type="submit" name="import_workbook" value="1">
+                        <button class="bu-btn" type="submit" name="preview_workbook" value="1">
                             <i class="fa-solid fa-upload"></i> Validate &amp; Import
                         </button>
                         <a href="<?= BASE_URL ?>assets/templates/Unire_CRM_Sample_Data.xlsx"
