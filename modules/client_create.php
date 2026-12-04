@@ -13,8 +13,18 @@ if ($client)
     $pageTitle = 'Edit Interaction';
 
 [$companyScopeSql, $companyScopeParams] = company_scope_condition('co');
+
+// On edit, always include the current linked company for this accessible client.
+if ($client && !empty($client['company_id'])) {
+    $companyScopeSql = "({$companyScopeSql}) OR co.id = ?";
+    $companyScopeParams[] = (int)$client['company_id'];
+}
+
 $companies = fetch_all(
-    "SELECT co.id, co.company_name FROM companies co WHERE {$companyScopeSql} ORDER BY co.company_name ASC",
+    "SELECT DISTINCT co.id, co.company_name
+     FROM companies co
+     WHERE {$companyScopeSql}
+     ORDER BY co.company_name ASC",
     $companyScopeParams
 );
 
@@ -66,18 +76,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $clientStatus = 'Active';
     }
 
+    /*
+     * Any user who can create/edit interactions may assign the client to
+     * any ACTIVE CRM user. Trainee accounts remain read-only because
+     * require_crm_write_access() blocks them before this code is reached.
+     */
     $postedAssignedTo = (int)($_POST['assigned_to'] ?? 0);
-    $assignedTo = (!can_view_all_records() && !$id)
-        ? (current_user_role() === 'Team Leader' && can_access_assigned_record($postedAssignedTo) ? $postedAssignedTo : current_user_id())
-        : $postedAssignedTo;
-    if ($id > 0 && !can_view_all_records() && !can_access_assigned_record($assignedTo)) {
-        $assignedTo = (int)($existing['assigned_to'] ?? current_user_id());
-    }
-    if ($assignedTo <= 0) $assignedTo = current_user_id();
+    $validAssignee = $postedAssignedTo > 0
+        ? fetch_one(
+            "SELECT id FROM users WHERE id = ? AND LOWER(status) = 'active' LIMIT 1",
+            [$postedAssignedTo]
+        )
+        : null;
 
-    // Do not allow a user to attach a client to a company outside their record scope.
+    $assignedTo = $validAssignee
+        ? (int)$validAssignee['id']
+        : current_user_id();
+
+    // A user may select only a company within their accessible company scope.
+    // The company scope includes companies linked to clients assigned to them.
     if ($newCompanyId) {
-        require_company_access($newCompanyId);
+        $sameExistingCompany = $existing
+            && (int)($existing['company_id'] ?? 0) === $newCompanyId;
+
+        if (!$sameExistingCompany) {
+            require_company_access($newCompanyId);
+        }
     }
 
     $params = [
