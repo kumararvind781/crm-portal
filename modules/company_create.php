@@ -151,7 +151,7 @@ include __DIR__ . '/../includes/sidebar.php';
 
                     <label>Phone</label>
 
-                    <input type="text" name="company_phone">
+                    <input type="tel" name="company_phone" class="crm-phone" data-country-source="country">
 
                 </div>
 
@@ -242,11 +242,11 @@ include __DIR__ . '/../includes/sidebar.php';
 
                     <select name="status">
 
-                        <option value="Active">Active</option>
-
-                        <option value="Pending">Pending</option>
-
+                        <option value="In Process" selected>In Process</option>
+                        <option value="Existing">Existing</option>
+                        <option value="Old">Old</option>
                         <option value="Inactive">Inactive</option>
+                        <option value="Hold">Hold</option>
 
                     </select>
 

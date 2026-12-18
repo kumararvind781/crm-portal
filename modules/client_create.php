@@ -302,6 +302,47 @@ if ($id) {
 
     }
 
+    // Client lifecycle automation:
+    // When a contact is marked Onboarded, promote the linked company to
+    // Existing. Do not downgrade/change a company's status when contacts
+    // are moved away; company status remains under manual control afterward.
+    $clientSaveSucceeded = $id > 0
+        ? (!empty($updated))
+        : (!empty($inserted));
+
+    $isNewOnboarding = !$existing
+        || trim((string)($existing['status'] ?? '')) !== 'Onboarded';
+
+    if ($clientSaveSucceeded && $isNewOnboarding && $clientStatus === 'Onboarded' && $newCompanyId) {
+        $companyBeforeOnboarding = fetch_one(
+            'SELECT id, status, company_name FROM companies WHERE id = ? LIMIT 1',
+            [$newCompanyId]
+        );
+
+        if ($companyBeforeOnboarding && ($companyBeforeOnboarding['status'] ?? '') !== 'Existing') {
+            execute_query(
+                "UPDATE companies SET status = 'Existing' WHERE id = ?",
+                [$newCompanyId]
+            );
+
+            audit_log(
+                'UPDATE',
+                'Companies',
+                'Company automatically marked Existing',
+                'company',
+                (string)$newCompanyId,
+                'Company promoted to Existing because client ' . ($fullName ?: ('#' . ($id ?: ($newClientId ?? 0)))) . ' was marked Onboarded'
+            );
+        }
+
+        // All contacts of an Existing company are treated as onboarded clients.
+        // This keeps the Existing Clients page status consistent with the lifecycle.
+        execute_query(
+            "UPDATE clients SET status = 'Onboarded' WHERE company_id = ? AND status = 'Active'",
+            [$newCompanyId]
+        );
+    }
+
     redirect_path('modules/clients.php');
 }
 
@@ -472,7 +513,7 @@ include __DIR__ . '/../includes/sidebar.php';
 
                     <div class="col-md-4">
                         <label class="form-label">Office Telephone</label>
-                        <input type="tel" id="business_phone" name="business_phone" class="form-control"
+                        <input type="tel" id="business_phone" name="business_phone" class="form-control crm-phone" data-country-source="person_country"
                             value="<?php echo esc($client['business_phone'] ?? ''); ?>"
                             placeholder="Enter office landline number" autocomplete="tel">
                         <small class="text-muted">Country code follows Person Country. You can change it if required.</small>
@@ -480,13 +521,13 @@ include __DIR__ . '/../includes/sidebar.php';
 
                     <div class="col-md-4">
                         <label class="form-label">Business Mobile Number</label>
-                        <input type="text" name="phone_number" class="form-control"
+                        <input type="tel" name="phone_number" class="form-control crm-phone" data-country-source="person_country"
                             value="<?php echo esc($client['phone_number'] ?? ''); ?>">
                     </div>
 
                     <div class="col-md-4">
                         <label class="form-label">Personal Mobile Number</label>
-                        <input type="text" name="whatsapp_number" class="form-control"
+                        <input type="tel" name="whatsapp_number" class="form-control crm-phone" data-country-source="person_country"
                             value="<?php echo esc($client['whatsapp_number'] ?? ''); ?>">
                     </div>
 
@@ -545,7 +586,7 @@ include __DIR__ . '/../includes/sidebar.php';
 
                     <div class="col-md-3">
                         <label class="form-label">Referred By - Number</label>
-                        <input type="text" name="referred_by_number" class="form-control"
+                        <input type="tel" name="referred_by_number" class="form-control crm-phone" data-country-source="person_country"
                             value="<?php echo esc($client['referred_by_number'] ?? ''); ?>">
                     </div>
 
@@ -635,107 +676,6 @@ include __DIR__ . '/../includes/sidebar.php';
     </div>
 </main>
 
-<!-- International telephone input for Office Telephone -->
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/intl-tel-input@25.3.1/build/css/intlTelInput.css">
-<script src="https://cdn.jsdelivr.net/npm/intl-tel-input@25.3.1/build/js/intlTelInput.min.js"></script>
-<script>
-document.addEventListener('DOMContentLoaded', function () {
-    const phoneInput = document.getElementById('business_phone');
-    const countryInput = document.querySelector('[name="person_country"]');
-
-    if (!phoneInput || !window.intlTelInput) return;
-
-    // Keep the database value before the telephone plugin formats the field.
-    const savedPhoneNumber = (phoneInput.value || '').trim();
-
-    const iti = window.intlTelInput(phoneInput, {
-        initialCountry: 'in',
-        separateDialCode: true,
-        nationalMode: true,
-        autoPlaceholder: 'polite',
-        utilsScript: 'https://cdn.jsdelivr.net/npm/intl-tel-input@25.3.1/build/js/utils.js'
-    });
-
-    function findCountryIso(countryName) {
-        const selectedCountry = (countryName || '').trim().toLowerCase();
-        if (!selectedCountry) return '';
-
-        const aliases = {
-            'india': 'in',
-            'usa': 'us',
-            'united states': 'us',
-            'us': 'us',
-            'uk': 'gb',
-            'uae': 'ae',
-            'south korea': 'kr',
-            'russia': 'ru'
-        };
-
-        if (aliases[selectedCountry]) return aliases[selectedCountry];
-
-        const countries = window.intlTelInput.getCountryData();
-        const match = countries.find(function (country) {
-            return country.name.toLowerCase() === selectedCountry;
-        });
-
-        return match ? match.iso2 : '';
-    }
-
-    // First select the country from Person Country.
-    function syncPhoneCountry() {
-        if (!countryInput) return;
-        const iso = findCountryIso(countryInput.value);
-        if (iso) iti.setCountry(iso);
-    }
-
-    syncPhoneCountry();
-
-    // If the database already has an international number (for example +1...),
-    // let the plugin parse it. It will show the country code only once.
-    if (savedPhoneNumber) {
-        iti.setNumber(savedPhoneNumber);
-    }
-
-    if (countryInput) {
-        countryInput.addEventListener('change', syncPhoneCountry);
-        countryInput.addEventListener('blur', syncPhoneCountry);
-    }
-
-    // Save an international number, but do not block landlines just because
-    // the library's numbering metadata does not recognize a valid local format.
-    if (phoneInput.form) {
-        phoneInput.form.addEventListener('submit', function () {
-            const enteredNumber = (phoneInput.value || '').trim();
-            if (!enteredNumber) {
-                phoneInput.value = '';
-                return;
-            }
-
-            let internationalNumber = '';
-            try {
-                internationalNumber = iti.getNumber();
-            } catch (e) {
-                internationalNumber = '';
-            }
-
-            // Fallback for numbers the library cannot validate/format.
-            if (!internationalNumber || internationalNumber.charAt(0) !== '+') {
-                const selectedCountry = iti.getSelectedCountryData() || {};
-                const dialCode = String(selectedCountry.dialCode || '');
-                let digits = enteredNumber.replace(/\D/g, '');
-
-                // Avoid adding the country calling code twice.
-                if (dialCode && digits.indexOf(dialCode) === 0 && digits.length > dialCode.length + 5) {
-                    digits = digits.substring(dialCode.length);
-                }
-
-                internationalNumber = dialCode ? '+' + dialCode + digits : digits;
-            }
-
-            phoneInput.value = internationalNumber;
-        });
-    }
-});
-</script>
+<!-- International telephone fields are initialized globally in includes/footer.php. -->
 
 <?php include __DIR__ . '/../includes/footer.php'; ?>

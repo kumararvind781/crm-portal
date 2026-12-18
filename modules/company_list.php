@@ -18,7 +18,7 @@ $hasAnyCompanyVisibility = $showCompanyName || $showCompanyLocation || $showIndu
 
 $isGlobalViewer = can_view_all_records();
 [$companyScopeSql, $companyScopeParams] = company_scope_condition('c');
-$whereParts = [$companyScopeSql];
+$whereParts = [$companyScopeSql, "COALESCE(c.status, 'In Process') NOT IN ('Existing','Old')"];
 $params = $companyScopeParams;
 
 // Search only fields this account is permitted to view.
@@ -88,8 +88,8 @@ include __DIR__ . '/../includes/sidebar.php';
         <!-- Page Header -->
         <div class="panel-header">
             <div>
-                <h2>Company Master</h2>
-                <p>Manage all companies in one place.</p>
+                <h2>Company Master – In Process</h2>
+                <p>Companies currently in prospecting, in-process, inactive or on hold.</p>
             </div>
 
             <?php if (($_SESSION['user']['role'] ?? '') !== 'Trainee'): ?>

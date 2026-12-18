@@ -209,6 +209,92 @@
 
     });
 </script>
+
+<!-- Global international telephone inputs for all CRM forms -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/intl-tel-input@25.3.1/build/css/intlTelInput.css">
+<script src="https://cdn.jsdelivr.net/npm/intl-tel-input@25.3.1/build/js/intlTelInput.min.js"></script>
+<style>
+    .iti { width: 100%; }
+    .iti input { width: 100%; }
+</style>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    if (!window.intlTelInput) return;
+
+    const aliases = {
+        'india': 'in', 'uae': 'ae', 'united arab emirates': 'ae',
+        'usa': 'us', 'united states': 'us', 'united states of america': 'us',
+        'uk': 'gb', 'united kingdom': 'gb', 'england': 'gb',
+        'saudi arabia': 'sa', 'qatar': 'qa', 'kuwait': 'kw',
+        'singapore': 'sg', 'australia': 'au', 'canada': 'ca'
+    };
+
+    function countryIso(value) {
+        const name = (value || '').trim().toLowerCase();
+        if (!name) return '';
+        if (aliases[name]) return aliases[name];
+        const found = window.intlTelInput.getCountryData().find(c => c.name.toLowerCase() === name);
+        return found ? found.iso2 : '';
+    }
+
+    document.querySelectorAll('input.crm-phone').forEach(function (input) {
+        if (input.dataset.itiReady === '1') return;
+        input.dataset.itiReady = '1';
+
+        const form = input.closest('form');
+        const sourceName = input.dataset.countrySource || 'person_country';
+        const countryInput = form ? form.querySelector('[name="' + sourceName + '"]') : null;
+        const savedValue = (input.value || '').trim();
+        const initialIso = countryIso(countryInput ? countryInput.value : '') || 'in';
+
+        const iti = window.intlTelInput(input, {
+            initialCountry: initialIso,
+            separateDialCode: true,
+            nationalMode: true,
+            autoPlaceholder: 'polite',
+            utilsScript: 'https://cdn.jsdelivr.net/npm/intl-tel-input@25.3.1/build/js/utils.js'
+        });
+
+        // Existing international numbers keep their original country code.
+        if (savedValue) {
+            iti.setNumber(savedValue);
+        }
+
+        // Person/Company Country sets the default dial code for blank fields.
+        if (countryInput) {
+            countryInput.addEventListener('change', function () {
+                if (!(input.value || '').trim()) {
+                    const iso = countryIso(countryInput.value);
+                    if (iso) iti.setCountry(iso);
+                }
+            });
+        }
+
+        if (form) {
+            form.addEventListener('submit', function () {
+                const entered = (input.value || '').trim();
+                if (!entered) {
+                    input.value = '';
+                    return;
+                }
+                let number = '';
+                try { number = iti.getNumber(); } catch (e) {}
+                if (!number || number.charAt(0) !== '+') {
+                    const selected = iti.getSelectedCountryData() || {};
+                    const dial = String(selected.dialCode || '');
+                    let digits = entered.replace(/\D/g, '');
+                    if (dial && digits.indexOf(dial) === 0 && digits.length > dial.length + 5) {
+                        digits = digits.substring(dial.length);
+                    }
+                    number = dial ? '+' + dial + digits : digits;
+                }
+                input.value = number;
+            });
+        }
+    });
+});
+</script>
+
 </body>
 
 </html>

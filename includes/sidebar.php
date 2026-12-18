@@ -53,6 +53,16 @@
             <span>Interactions</span>
         </a>
 
+        <a href="<?= BASE_URL ?>modules/existing_companies.php" class="<?= active_nav('existing_companies.php') ?>">
+            <i class="fa-solid fa-building-circle-check"></i>
+            <span>Existing Companies</span>
+        </a>
+
+        <a href="<?= BASE_URL ?>modules/existing_clients.php" class="<?= active_nav('existing_clients.php') ?>">
+            <i class="fa-solid fa-address-book"></i>
+            <span>Existing Clients</span>
+        </a>
+
 
         <!-- BUSINESS CARDS -->
         <!-- Currently disabled -->

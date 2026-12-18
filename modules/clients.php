@@ -23,6 +23,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
         LEFT JOIN companies co ON co.id = c.company_id
         LEFT JOIN users u ON u.id = c.assigned_to
         WHERE {$clientScopeSql}
+          AND (c.company_id IS NULL OR NOT EXISTS (SELECT 1 FROM companies ec WHERE ec.id=c.company_id AND ec.status IN ('Existing','Old')))
         ORDER BY c.id DESC
     ", $clientScopeParams);
 
@@ -91,6 +92,7 @@ $clients = fetch_all("
     LEFT JOIN companies co ON co.id = c.company_id
     LEFT JOIN users u ON u.id = c.assigned_to
     WHERE {$clientScopeSql}
+      AND (c.company_id IS NULL OR NOT EXISTS (SELECT 1 FROM companies ec WHERE ec.id=c.company_id AND ec.status IN ('Existing','Old')))
     ORDER BY c.id DESC
 ", $clientScopeParams);
 
@@ -106,7 +108,7 @@ include __DIR__.'/../includes/sidebar.php';
 
 <div class="panel-header">
 
-<h3>All Interactions</h3>
+<h3>Interactions – Prospective / In Process Clients</h3>
 
 <div class="header-actions">
 

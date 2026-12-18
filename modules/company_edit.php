@@ -181,7 +181,7 @@ include __DIR__ . '/../includes/sidebar.php';
 
             <div>
                 <label>Company Phone</label>
-                <input type="text" name="company_phone" class="form-control"
+                <input type="tel" name="company_phone" class="form-control crm-phone" data-country-source="country"
                     value="<?= esc($company['company_phone'] ?? ''); ?>">
             </div>
 
@@ -263,7 +263,7 @@ include __DIR__ . '/../includes/sidebar.php';
             <div>
                 <label>Status</label>
                 <select name="status" class="form-control">
-                    <?php foreach (['Active', 'Pending', 'Inactive'] as $item): ?>
+                    <?php foreach (['In Process', 'Existing', 'Old', 'Inactive', 'Hold'] as $item): ?>
                         <option value="<?= $item; ?>" <?= (($company['status'] ?? '') === $item) ? 'selected' : ''; ?>>
                             <?= $item; ?>
                         </option>
