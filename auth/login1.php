@@ -460,7 +460,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <h1>CRM Portal</h1>
 
         <p class="subtitle">
-           Manage companies, interactions, follow-ups, reports .
+           Manage companies, contacts, follow-ups, reports .
         </p>
 
         <?php if ($resetSuccess !== ''): ?>

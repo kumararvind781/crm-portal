@@ -3,8 +3,8 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/audit.php';
 require_login();
 
-$pageTitle = 'Interactions';
-$pageDescription = 'View basic Interaction list and open full Interaction details when needed.';
+$pageTitle = 'Contacts';
+$pageDescription = 'View contacts and open full contact details when needed.';
 $showClientPhoto = can_view_field('client_photo');
 $showClientName = can_view_field('client_name');
 $showClientStatus = can_view_field('client_status');
@@ -16,6 +16,8 @@ $showClientMobile = can_view_field('client_mobile');
 
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
 
+    // Export every client stored in the database, including clients linked to
+    // Existing/Former Client companies. Row visibility still follows the logged-in role.
     [$clientScopeSql, $clientScopeParams] = assigned_scope_condition('c.assigned_to');
     $rows = fetch_all("
         SELECT c.*, co.company_name, u.name AS assigned_name
@@ -23,44 +25,46 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
         LEFT JOIN companies co ON co.id = c.company_id
         LEFT JOIN users u ON u.id = c.assigned_to
         WHERE {$clientScopeSql}
-          AND (c.company_id IS NULL OR NOT EXISTS (SELECT 1 FROM companies ec WHERE ec.id=c.company_id AND ec.status IN ('Existing','Old')))
         ORDER BY c.id DESC
     ", $clientScopeParams);
 
-    header('Content-Type: text/csv');
-    header('Content-Disposition: attachment; filename=clients-report.csv');
+    // Build the export header from the actual clients table schema so all
+    // current and future client columns are included, even when there are no rows.
+    $schema = fetch_all("SHOW COLUMNS FROM clients");
+    $exportColumns = [];
+    foreach ($schema as $column) {
+        if (!empty($column['Field'])) {
+            $exportColumns[] = $column['Field'];
+        }
+    }
+    $exportColumns[] = 'company_name';
+    $exportColumns[] = 'assigned_name';
+
+    // UTF-8 BOM helps Microsoft Excel open names and international text correctly.
+    header('Content-Type: text/csv; charset=UTF-8');
+    header('Content-Disposition: attachment; filename=clients-full-database-' . date('Y-m-d_H-i-s') . '.csv');
+    header('Pragma: no-cache');
+    header('Expires: 0');
 
     $out = fopen('php://output', 'w');
+    fwrite($out, "\xEF\xBB\xBF");
 
-    fputcsv($out, [
-        ...($showClientName ? ['First Name', 'Last Name'] : []),
-        ...($showClientCompany ? ['Company'] : []),
-        ...($showClientEmail ? ['Email'] : []),
-        ...($showClientMobile ? ['Mobile'] : []),
-        'Status',
-        'Assigned'
-    ]);
+    $headers = array_map(static function ($column) {
+        return ucwords(str_replace('_', ' ', $column));
+    }, $exportColumns);
+    fputcsv($out, $headers);
 
     foreach ($rows as $row) {
-
-        $fullName  = trim($row['name'] ?? '');
-        $firstName = trim($row['first_name'] ?? '');
-        $lastName  = trim($row['last_name'] ?? '');
-
-        if ($firstName == '' && $fullName != '') {
-            $parts = preg_split('/\s+/', $fullName);
-            $firstName = $parts[0] ?? '';
-            $lastName = implode(' ', array_slice($parts,1));
+        $line = [];
+        foreach ($exportColumns as $column) {
+            $value = $row[$column] ?? '';
+            // Keep CSV cells safe from spreadsheet formula execution.
+            if (is_string($value) && preg_match('/^[=+@\\-\\t\\r]/', $value)) {
+                $value = "'" . $value;
+            }
+            $line[] = $value;
         }
-
-        fputcsv($out,[
-            ...($showClientName ? [$firstName, $lastName] : []),
-            ...($showClientCompany ? [$row['company_name'] ?? ''] : []),
-            ...($showClientEmail ? [$row['email_id'] ?? ''] : []),
-            ...($showClientMobile ? [$row['phone_number'] ?? ''] : []),
-            ...($showClientStatus ? [$row['status'] ?? ''] : []),
-            $row['assigned_name'] ?? ''
-        ]);
+        fputcsv($out, $line);
     }
 
     fclose($out);
@@ -92,7 +96,7 @@ $clients = fetch_all("
     LEFT JOIN companies co ON co.id = c.company_id
     LEFT JOIN users u ON u.id = c.assigned_to
     WHERE {$clientScopeSql}
-      AND (c.company_id IS NULL OR NOT EXISTS (SELECT 1 FROM companies ec WHERE ec.id=c.company_id AND ec.status IN ('Existing','Old')))
+      AND (c.company_id IS NULL OR NOT EXISTS (SELECT 1 FROM companies ec WHERE ec.id=c.company_id AND ec.status IN ('Existing','Former Client')))
     ORDER BY c.id DESC
 ", $clientScopeParams);
 
@@ -108,7 +112,7 @@ include __DIR__.'/../includes/sidebar.php';
 
 <div class="panel-header">
 
-<h3>Interactions – Prospective / In Process Clients</h3>
+<h3>Contacts – Prospective / In Process Clients</h3>
 
 <div class="header-actions">
 
@@ -120,7 +124,7 @@ Export CSV
 <?php if (current_user_role() !== 'Trainee'): ?>
 <a class="btn btn-primary"
 href="<?=BASE_URL?>modules/client_create.php">
-Add Interaction
+Add Contact
 </a>
 <?php endif; ?>
 

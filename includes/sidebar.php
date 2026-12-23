@@ -50,7 +50,7 @@
         <!-- CLIENTS -->
         <a href="<?= BASE_URL ?>modules/clients.php" class="<?= active_nav('clients.php') ?>">
             <i class="fa-solid fa-users"></i>
-            <span>Interactions</span>
+            <span>Contacts</span>
         </a>
 
         <a href="<?= BASE_URL ?>modules/existing_companies.php" class="<?= active_nav('existing_companies.php') ?>">
@@ -60,7 +60,12 @@
 
         <a href="<?= BASE_URL ?>modules/existing_clients.php" class="<?= active_nav('existing_clients.php') ?>">
             <i class="fa-solid fa-address-book"></i>
-            <span>Existing Clients</span>
+            <span>Existing Contacts</span>
+        </a>
+
+        <a href="<?= BASE_URL ?>modules/references.php" class="<?= active_nav('references.php') ?>">
+            <i class="fa-solid fa-share-nodes"></i>
+            <span>References</span>
         </a>
 
 

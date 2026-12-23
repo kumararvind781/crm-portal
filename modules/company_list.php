@@ -18,7 +18,7 @@ $hasAnyCompanyVisibility = $showCompanyName || $showCompanyLocation || $showIndu
 
 $isGlobalViewer = can_view_all_records();
 [$companyScopeSql, $companyScopeParams] = company_scope_condition('c');
-$whereParts = [$companyScopeSql, "COALESCE(c.status, 'In Process') NOT IN ('Existing','Old')"];
+$whereParts = [$companyScopeSql, "COALESCE(c.status, 'In Process') NOT IN ('Existing','Former Client')"];
 $params = $companyScopeParams;
 
 // Search only fields this account is permitted to view.

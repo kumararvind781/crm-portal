@@ -5,72 +5,96 @@ require_login();
 $id = isset($_GET['id']) ? (int) $_GET['id'] : 0;
 if ($id <= 0) {
     $_SESSION['error'] = 'Invalid Company ID.';
-    redirect_path('modules/company_list.php');
+    redirect_path('modules/companylist.php');
     exit;
 }
 
-$isGlobalViewer = can_view_all_records();
-$company = require_company_access($id);
-[$clientScopeCondition, $clientScopeParams] = assigned_scope_condition('c.assigned_to');
-[$subClientScopeCondition, $subClientScopeParams] = assigned_scope_condition('assigned_to');
-$clientScopeSql = $isGlobalViewer ? '' : ' AND ' . $clientScopeCondition;
+$company = fetch_one("SELECT * FROM companies WHERE id = ?", [$id]);
+if (!$company) {
+    $_SESSION['error'] = 'Company not found.';
+    redirect_path('modules/companylist.php');
+    exit;
+}
 
-$canSeeContacts = can_view_field('company_contacts');
-$canSeeMeetings = can_view_field('company_meetings');
-$canSeeFollowups = can_view_field('company_followups');
-$canSeeCommunications = can_view_field('company_communications');
-$canSeeManualResponses = can_view_field('section_manual_response');
-
-$contacts = $canSeeContacts ? fetch_all(
+$contacts = fetch_all(
     "SELECT
         c.*,
-        CASE WHEN c.company_id = ? THEN 'Active' ELSE 'Left' END AS company_status
+        CASE
+            WHEN c.company_id = ? THEN 'Active'
+            ELSE 'Left'
+        END AS company_status
      FROM clients c
-     WHERE (
-            c.company_id = ?
-            OR c.id IN (
-                SELECT client_id FROM client_old_companies WHERE company_id = ?
-            )
-     )" . $clientScopeSql . "
-     ORDER BY CASE WHEN c.company_id = ? THEN 0 ELSE 1 END,
-              c.first_name ASC, c.last_name ASC",
-    array_merge([$id, $id, $id], $clientScopeParams, [$id])
-) : [];
+     WHERE c.company_id = ?
 
-$meetings = $canSeeMeetings ? fetch_all(
+        OR c.id IN (
+            SELECT client_id
+            FROM client_old_companies
+            WHERE company_id = ?
+        )
+
+     ORDER BY
+        CASE
+            WHEN c.company_id = ? THEN 0
+            ELSE 1
+        END,
+        c.first_name ASC,
+        c.last_name ASC",
+    [$id, $id, $id, $id]
+);
+
+$meetings = fetch_all(
     "SELECT *
      FROM meetings
-     WHERE company_id = ? " . ($isGlobalViewer ? "" : " AND contact_id IN (SELECT id FROM clients WHERE {$subClientScopeCondition})") . "
+     WHERE company_id = ?
      ORDER BY meeting_date DESC, id DESC",
-    $isGlobalViewer ? [$id] : array_merge([$id], $subClientScopeParams)
-) : [];
+    [$id]
+);
 
-$followups = $canSeeFollowups ? fetch_all(
-    "SELECT f.*, CONCAT(c.first_name,' ',c.last_name) AS client_name,
-            u.name AS created_name
+$followups = fetch_all(
+    "SELECT
+        f.*,
+        CONCAT(c.first_name, ' ', c.last_name) AS client_name,
+        u.name AS created_name,
+        au.name AS assigned_name,
+        CASE
+            WHEN f.status IN ('Scheduled', 'Pending', 'Overdue')
+                 AND f.followup_date < NOW()
+                THEN 'Missed'
+            WHEN f.status IS NULL OR TRIM(f.status) = ''
+                THEN CASE
+                    WHEN f.followup_date < NOW() THEN 'Missed'
+                    ELSE 'Scheduled'
+                END
+            WHEN f.status IN ('Pending', 'Overdue')
+                THEN 'Scheduled'
+            ELSE f.status
+        END AS display_status
      FROM follow_ups f
      INNER JOIN clients c ON c.id = f.client_id
      LEFT JOIN users u ON u.id = f.created_by
-     WHERE (
-            c.company_id = ?
-            OR c.id IN (
-                SELECT client_id FROM client_old_companies WHERE company_id = ?
-            )
-     )" . $clientScopeSql . "
+     LEFT JOIN users au ON au.id = f.assigned_to
+     WHERE c.company_id = ?
+        OR c.id IN (
+            SELECT client_id
+            FROM client_old_companies
+            WHERE company_id = ?
+        )
      ORDER BY f.followup_date DESC, f.id DESC",
-    array_merge([$id, $id], $clientScopeParams)
-) : [];
+    [$id, $id]
+);
 
-$communications = $canSeeCommunications ? fetch_all(
-    "SELECT cm.*, CONCAT(c.first_name,' ',c.last_name) AS client_name,
-            u.name AS created_name
+$communications = fetch_all(
+    "SELECT
+        cm.*,
+        CONCAT(c.first_name,' ',c.last_name) AS client_name,
+        u.name AS created_name
      FROM communications cm
      INNER JOIN clients c ON c.id = cm.contact_id
      LEFT JOIN users u ON u.id = cm.created_by
-     WHERE cm.company_id = ?" . ($isGlobalViewer ? '' : ' AND ' . $clientScopeCondition) . "
+     WHERE cm.company_id = ?
      ORDER BY cm.communication_date DESC, cm.id DESC",
-    $isGlobalViewer ? [$id] : array_merge([$id], $subClientScopeParams)
-) : [];
+    [$id]
+);
 
 $totalContacts = count($contacts);
 $totalMeetings = count($meetings);
@@ -78,30 +102,61 @@ $totalFollowups = count($followups);
 $totalCommunications = count($communications);
 
 $lastMeeting = $meetings[0] ?? null;
-$upcomingMeeting = ($canSeeMeetings) ? fetch_one(
+$upcomingMeeting = fetch_one(
     "SELECT *
      FROM meetings
      WHERE company_id = ?
-       AND meeting_date >= NOW() " . ($isGlobalViewer ? "" : " AND contact_id IN (SELECT id FROM clients WHERE {$subClientScopeCondition})") . "
+       AND meeting_date >= NOW()
      ORDER BY meeting_date ASC, id ASC
      LIMIT 1",
-    $isGlobalViewer ? [$id] : array_merge([$id], $clientScopeParams)
-) : null;
+    [$id]
+);
 
-$companyResponses = $canSeeManualResponses ? fetch_all("
-    SELECT mr.id, mr.client_id, mr.company_id, mr.communication_by,
-           mr.response, mr.attachment, mr.attachment_name, mr.created_at,
-           c.first_name, c.last_name, c.designation,
-           u.name AS created_name
+// manual response fetch
+
+$companyResponses = fetch_all("
+    SELECT
+        mr.id,
+        mr.client_id,
+        mr.company_id,
+        mr.communication_by,
+        mr.response,
+        mr.attachment,
+        mr.attachment_name,
+        mr.created_at,
+
+        c.first_name,
+        c.last_name,
+        c.designation,
+
+        u.name AS created_name
+
     FROM client_manual_responses mr
-    INNER JOIN clients c ON c.id = mr.client_id
-    LEFT JOIN users u ON u.id = mr.created_by
-    WHERE mr.company_id = ?" . ($isGlobalViewer ? '' : ' AND ' . $clientScopeCondition) . "
+
+    INNER JOIN clients c
+        ON c.id = mr.client_id
+
+    LEFT JOIN users u
+        ON u.id = mr.created_by
+
+    WHERE mr.company_id = ?
+
     ORDER BY mr.created_at DESC
-", $isGlobalViewer ? [$id] : array_merge([$id], $clientScopeParams)) : [];
+", [$id]);
+
+
+$followupStatusClasses = [
+    'Scheduled' => 'status-scheduled',
+    'Completed' => 'status-completed',
+    'Missed' => 'status-missed',
+    'Rejected' => 'status-rejected',
+    'Not Appeared' => 'status-not-appeared',
+    'Rescheduled' => 'status-rescheduled',
+    'Hold' => 'status-hold'
+];
 
 $pageTitle = 'Company Details';
-$pageDescription = can_view_field('company_name') ? ($company['company_name'] ?? 'Company Details') : 'Company Details';
+$pageDescription = $company['company_name'] ?? 'Company Details';
 
 include __DIR__ . '/../includes/header.php';
 include __DIR__ . '/../includes/sidebar.php';
@@ -229,6 +284,15 @@ include __DIR__ . '/../includes/sidebar.php';
             background: #eef2ff;
             color: #3730a3;
         }
+        .followup-status { display:inline-block; padding:6px 11px; border-radius:20px; font-weight:600; font-size:12px; line-height:1.2; }
+        .followup-status.status-scheduled { background:#dbeafe; color:#1d4ed8; }
+        .followup-status.status-completed { background:#dcfce7; color:#166534; }
+        .followup-status.status-missed { background:#fee2e2; color:#b91c1c; }
+        .followup-status.status-rejected { background:#fce7f3; color:#9d174d; }
+        .followup-status.status-not-appeared { background:#ffedd5; color:#9a3412; }
+        .followup-status.status-rescheduled { background:#ede9fe; color:#6d28d9; }
+        .followup-status.status-hold { background:#fef3c7; color:#92400e; }
+        .followup-status.status-neutral { background:#e5e7eb; color:#374151; }
     </style>
 
     <div class="container-fluid page-wrap px-4 py-4">
@@ -237,23 +301,18 @@ include __DIR__ . '/../includes/sidebar.php';
                 <div class="d-flex justify-content-between align-items-start flex-wrap gap-3">
                     <div>
                         <div class="hero-sub mb-1">Company Details</div>
-                        <h2 class="fw-bold mb-1"><?php echo can_view_field('company_name') ? esc($company['company_name'] ?? '-') : 'Company Record'; ?></h2>
-                        <?php if (can_view_field('company_industry')): ?>
+                        <h2 class="fw-bold mb-1"><?php echo esc($company['company_name'] ?? '-'); ?></h2>
                         <div class="hero-sub"><?php echo esc($company['industry'] ?? '-'); ?></div>
-                        </div>
-                            <?php endif; ?>
+                    </div>
                     <div class="text-end">
 
-                        <?php if (can_view_field('company_sales')): ?><div class="hero-sub">Status</div><?php endif; ?>
-                        <?php if (($_SESSION['user']['role'] ?? '') !== 'Trainee'): ?>
+                        <div class="hero-sub">Status</div>
                         <a class="btn btn-sm btn-primary"
                             href="<?= BASE_URL ?>modules/company_edit.php?id=<?= $company['id'] ?>">
                             <i class="fa fa-edit"></i> Edit
                         </a>&nbsp;&nbsp;&nbsp;&nbsp;
-                        <?php endif; ?>
-                        <?php if (can_view_field('company_sales')): ?>
-                        <span class="badge bg-light text-dark px-3 py-2 mt-1"><?php echo esc($company['status'] ?? '-'); ?></span>
-                        <?php endif; ?>
+                        <span
+                            class="badge bg-light text-dark px-3 py-2 mt-1"><?php echo esc($company['status'] ?? '-'); ?></span>
 
 
 
@@ -263,8 +322,7 @@ include __DIR__ . '/../includes/sidebar.php';
         </div>
 
         <div class="row g-3 mb-4">
-            <?php if (can_view_field('company_contacts')): ?>
-<div class="col-6 col-xl-3">
+            <div class="col-6 col-xl-3">
                 <div class="card stat-card h-100">
                     <div class="card-body d-flex align-items-center justify-content-between">
                         <div>
@@ -275,9 +333,7 @@ include __DIR__ . '/../includes/sidebar.php';
                     </div>
                 </div>
             </div>
-<?php endif; ?>
-            <?php if (can_view_field('company_meetings')): ?>
-<div class="col-6 col-xl-3">
+            <div class="col-6 col-xl-3">
                 <div class="card stat-card h-100">
                     <div class="card-body d-flex align-items-center justify-content-between">
                         <div>
@@ -288,9 +344,7 @@ include __DIR__ . '/../includes/sidebar.php';
                     </div>
                 </div>
             </div>
-<?php endif; ?>
-            <?php if (can_view_field('company_communications')): ?>
-<div class="col-6 col-xl-3">
+            <div class="col-6 col-xl-3">
                 <div class="card stat-card h-100">
                     <div class="card-body d-flex align-items-center justify-content-between">
                         <div>
@@ -301,9 +355,7 @@ include __DIR__ . '/../includes/sidebar.php';
                     </div>
                 </div>
             </div>
-<?php endif; ?>
-            <?php if (can_view_field('company_followups')): ?>
-<div class="col-6 col-xl-3">
+            <div class="col-6 col-xl-3">
                 <div class="card stat-card h-100">
                     <div class="card-body d-flex align-items-center justify-content-between">
                         <div>
@@ -314,7 +366,6 @@ include __DIR__ . '/../includes/sidebar.php';
                     </div>
                 </div>
             </div>
-<?php endif; ?>
         </div>
 
         <div class="row g-4">
@@ -327,21 +378,16 @@ include __DIR__ . '/../includes/sidebar.php';
                     </div>
                     <div class="card-body">
                         <div class="row g-3">
-                            <?php if (can_view_field('company_name')): ?>
                             <div class="col-md-6">
                                 <div class="muted-box"><span class="info-label">Company Name</span>
                                     <div class="info-value"><?php echo esc($company['company_name'] ?? '-'); ?></div>
                                 </div>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('company_industry')): ?>
                             <div class="col-md-6">
                                 <div class="muted-box"><span class="info-label">Industry</span>
                                     <div class="info-value"><?php echo esc($company['industry'] ?? '-'); ?></div>
                                 </div>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('company_website')): ?>
                             <div class="col-md-6">
                                 <div class="muted-box"><span class="info-label">Website</span>
                                     <div class="info-value">
@@ -349,22 +395,16 @@ include __DIR__ . '/../includes/sidebar.php';
                                     </div>
                                 </div>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('company_email')): ?>
                             <div class="col-md-6">
                                 <div class="muted-box"><span class="info-label">Email</span>
                                     <div class="info-value"><?php echo esc($company['company_email'] ?? '-'); ?></div>
                                 </div>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('company_phone')): ?>
                             <div class="col-md-6">
                                 <div class="muted-box"><span class="info-label">Phone</span>
                                     <div class="info-value"><?php echo esc($company['company_phone'] ?? '-'); ?></div>
                                 </div>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('company_linkedin')): ?>
                             <div class="col-md-6">
                                 <div class="muted-box"><span class="info-label">LinkedIn</span>
                                     <div class="info-value">
@@ -372,15 +412,11 @@ include __DIR__ . '/../includes/sidebar.php';
                                     </div>
                                 </div>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('company_address')): ?>
                             <div class="col-12">
                                 <div class="muted-box"><span class="info-label">Address</span>
                                     <div class="info-value"><?php echo nl2br(esc($company['address'] ?? '-')); ?></div>
                                 </div>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('company_systems')): ?>
 
                             <div class="mt-3">
                                 <label class="form-label fw-bold">Systems Used</label>
@@ -400,13 +436,11 @@ include __DIR__ . '/../includes/sidebar.php';
                                     <?php } ?>
                                 </div>
                             </div>
-                            <?php endif; ?>
                         </div>
                     </div>
                 </div>
             </div>
 
-            <?php if (can_view_field('company_sales')): ?>
             <div class="col-lg-4">
                 <div class="card panel-card h-100">
                     <div class="card-header">
@@ -432,35 +466,26 @@ include __DIR__ . '/../includes/sidebar.php';
                                 <th>Assigned To</th>
                                 <td><?php echo esc($company['assigned_to'] ?? '-'); ?></td>
                             </tr>
-                            <?php if (can_view_field('company_location')): ?>
                             <tr>
                                 <th>City</th>
                                 <td><?php echo esc($company['city'] ?? '-'); ?></td>
                             </tr>
-                            <?php endif; ?>
-                            <?php if (can_view_field('company_location')): ?>
                             <tr>
                                 <th>State</th>
                                 <td><?php echo esc($company['state'] ?? '-'); ?></td>
                             </tr>
-                            <?php endif; ?>
-                            <?php if (can_view_field('company_location')): ?>
                             <tr>
                                 <th>Country</th>
                                 <td><?php echo esc($company['country'] ?? '-'); ?></td>
                             </tr>
-                            <?php endif; ?>
-                            <?php if (can_view_field('company_location')): ?>
                             <tr>
                                 <th>Pincode</th>
                                 <td><?php echo esc($company['pincode'] ?? '-'); ?></td>
                             </tr>
-                            <?php endif; ?>
                         </table>
                     </div>
                 </div>
             </div>
-            <?php endif; ?>
         </div>
 
         <!-- <div class="row g-4 mt-0">
@@ -511,7 +536,6 @@ include __DIR__ . '/../includes/sidebar.php';
                 </div>
             </div>
 
-            
             <div class="col-lg-6">
                 <div class="card panel-card h-100">
                     <div class="card-header d-flex justify-content-between align-items-center">
@@ -549,7 +573,6 @@ include __DIR__ . '/../includes/sidebar.php';
         </div> -->
 
         <div class="row g-4 mt-0">
-            <?php if (can_view_field('company_contacts')): ?>
             <div class="col-lg-6">
                 <div class="card panel-card h-100">
                     <div class="card-header d-flex justify-content-between align-items-center">
@@ -566,8 +589,8 @@ include __DIR__ . '/../includes/sidebar.php';
                                             <th>#</th>
                                             <th>Name</th>
                                             <th>Designation</th>
-                                            <?php if (can_view_field('client_personal_email')): ?><th>Email</th><?php endif; ?>
-                                            <?php if (can_view_field('client_mobile')): ?><th>Phone</th><?php endif; ?>
+                                            <th>Email</th>
+                                            <th>Phone</th>
                                             <th>Status</th>
                                         </tr>
                                     </thead>
@@ -575,19 +598,12 @@ include __DIR__ . '/../includes/sidebar.php';
                                         <?php foreach ($contacts as $i => $contact): ?>
                                             <tr>
                                                 <td><?php echo $i + 1; ?></td>
-                                                <td>
-                                                    <a href="<?= BASE_URL ?>modules/client_view.php?id=<?= (int)($contact['id'] ?? 0) ?>"
-                                                       class="text-decoration-none fw-semibold">
-                                                        <?= esc(trim(($contact['first_name'] ?? '') . ' ' . ($contact['last_name'] ?? '')) ?: '-') ?>
-                                                    </a>
+                                                <td><?php echo esc(trim(($contact['first_name'] ?? '') . ' ' . ($contact['last_name'] ?? '')) ?: '-'); ?>
                                                 </td>
                                                 <td><?php echo esc($contact['designation'] ?? '-'); ?></td>
-                                                <?php if (can_view_field('client_personal_email')): ?>
-                                                <td><?php echo !empty($contact['email_id']) ? '<a href="mailto:' . esc($contact['email_id']) . '">' . esc($contact['email_id']) . '</a>' : '-'; ?></td>
-                                                <?php endif; ?>
-                                                <?php if (can_view_field('client_mobile')): ?>
-                                                <td><?php echo esc($contact['phone_number'] ?? '-'); ?></td>
-                                                <?php endif; ?>
+                                                <td><?php echo !empty($contact['email']) ? '<a href="mailto:' . esc($contact['email']) . '">' . esc($contact['email']) . '</a>' : '-'; ?>
+                                                </td>
+                                                <td><?php echo esc($contact['phone'] ?? '-'); ?></td>
                                                 <td>
                                                     <span
                                                         class="badge <?= ($contact['company_status'] ?? '') === 'Active' ? 'success' : 'danger' ?>">
@@ -603,10 +619,9 @@ include __DIR__ . '/../includes/sidebar.php';
                     </div>
                 </div>
             </div>
-            <?php endif; ?>
 
 
-            <?php if (can_view_field('company_followups')): ?>
+
             <div class="col-lg-6">
                 <div class="card panel-card h-100">
                     <div class="card-header">
@@ -634,7 +649,7 @@ include __DIR__ . '/../includes/sidebar.php';
                                                 </td>
                                                 <td><?php echo esc($row['client_name'] ?? '-'); ?></td>
                                                 <td><span
-                                                        class="badge <?php echo status_badge_class($row['status'] ?? 'Pending'); ?>"><?php echo esc($row['status'] ?? '-'); ?></span>
+                                                        class="badge followup-status <?php echo esc($followupStatusClasses[$row['display_status']] ?? 'status-neutral'); ?>"><?php echo esc($row['display_status']); ?></span>
                                                 </td>
                                                 <td><?php echo nl2br(esc($row['notes'] ?? '-')); ?></td>
                                                 <td><?php echo esc($row['created_name'] ?? '-'); ?></td>
@@ -647,7 +662,6 @@ include __DIR__ . '/../includes/sidebar.php';
                     </div>
                 </div>
             </div>
-            <?php endif; ?>
         </div>
 
 
@@ -658,7 +672,6 @@ include __DIR__ . '/../includes/sidebar.php';
      COMPANY MANUAL RESPONSES
 =========================== -->
 
-        <?php if (can_view_field('section_manual_response')): ?>
         <div class="card panel-card mt-4">
 
             <!-- HEADER / CLICK TO OPEN -->
@@ -897,7 +910,6 @@ include __DIR__ . '/../includes/sidebar.php';
         </div>
 
         <!-- add manual response section end   -->
-        <?php endif; ?>
     </div>
 </main>
 <?php include __DIR__ . '/../includes/footer.php'; ?>

@@ -3,10 +3,10 @@ require_once __DIR__ . '/../includes/functions.php';
 require_login();
 
 $pageTitle = 'Existing Companies';
-$pageDescription = 'Companies converted to Existing or Old status.';
+$pageDescription = 'Companies converted to Existing or Former Client status.';
 $search = trim($_GET['search'] ?? '');
 [$scopeSql, $scopeParams] = company_scope_condition('co');
-$where = [$scopeSql, "co.status IN ('Existing','Old')"];
+$where = [$scopeSql, "co.status IN ('Existing','Former Client')"];
 $params = $scopeParams;
 if ($search !== '') {
     $like = '%' . $search . '%';
@@ -28,7 +28,7 @@ include __DIR__ . '/../includes/sidebar.php';
 <?php include __DIR__ . '/../includes/topbar.php'; ?>
 <section class="panel">
     <div class="panel-header">
-        <div><h2>Existing Companies</h2><p>Existing and old companies with their current contacts.</p></div>
+        <div><h2>Existing Companies</h2><p>Existing and Former Client companies with their current contacts.</p></div>
         <?php if (($_SESSION['user']['role'] ?? '') !== 'Trainee'): ?>
         <a href="<?= BASE_URL ?>modules/company_create.php" class="btn btn-primary"><i class="fa fa-plus"></i> Add Company</a>
         <?php endif; ?>

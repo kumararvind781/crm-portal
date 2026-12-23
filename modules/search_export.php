@@ -3,6 +3,12 @@ require_once __DIR__ . '/../includes/functions.php';
 require_login();
 
 $q = trim($_GET['q'] ?? '');
+$searchTerm = $q;
+$statusOnlySearch = false;
+if (preg_match('/^(?:how many )?(?:clients|contacts) (?:are )?in (.+)$/i', $q, $statusMatch)) {
+    $searchTerm = trim($statusMatch[1]);
+    $statusOnlySearch = true;
+}
 if ($q === '') {
     http_response_code(400);
     exit('No search value.');
@@ -37,12 +43,15 @@ foreach ([$clientSearchMap, $companySearchMap] as $map) {
         }
     }
 }
+if ($statusOnlySearch) {
+    $searchable = can_view_field('client_status') ? ['c.status LIKE ?'] : [];
+}
 if (!$searchable) {
     http_response_code(403);
     exit('No search fields are enabled for this account.');
 }
 
-$like = '%' . $q . '%';
+$like = '%' . $searchTerm . '%';
 [$searchScopeSql, $searchScopeParams] = assigned_scope_condition('c.assigned_to');
 $results = fetch_all("
     SELECT

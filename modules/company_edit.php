@@ -236,34 +236,13 @@ include __DIR__ . '/../includes/sidebar.php';
                 </select>
             </div>
 
-            <div>
-                <label>Lead Source</label>
-                <select name="lead_source" class="form-control">
-                    <option value="">Select</option>
-                    <?php foreach (['Reference', 'Online', 'LinkedIn', 'Cold Call', 'Email', 'Exhibition', 'Other'] as $item): ?>
-                        <option value="<?= esc($item); ?>" <?= (($company['lead_source'] ?? '') === $item) ? 'selected' : ''; ?>>
-                            <?= esc($item); ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-
-            <div>
-                <label>Assigned To</label>
-                <select name="assigned_to" class="form-control">
-                    <option value="">Select User</option>
-                    <?php foreach (fetch_all('SELECT id,name FROM users ORDER BY name') as $user): ?>
-                        <option value="<?= (int) $user['id']; ?>" <?= ((int) ($company['assigned_to'] ?? 0) === (int) $user['id']) ? 'selected' : ''; ?>>
-                            <?= esc($user['name']); ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
+            <input type="hidden" name="lead_source" value="<?= esc($company['lead_source'] ?? ''); ?>">
+            <input type="hidden" name="assigned_to" value="<?= (int)($company['assigned_to'] ?? 0); ?>">
 
             <div>
                 <label>Status</label>
                 <select name="status" class="form-control">
-                    <?php foreach (['In Process', 'Existing', 'Old', 'Inactive', 'Hold'] as $item): ?>
+                    <?php foreach (['In Discussion', 'Company Closed', 'Future Followed Up', 'Existing', 'Former Client'] as $item): ?>
                         <option value="<?= $item; ?>" <?= (($company['status'] ?? '') === $item) ? 'selected' : ''; ?>>
                             <?= $item; ?>
                         </option>

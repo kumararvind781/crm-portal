@@ -4,9 +4,6 @@ require_login();
 
 $id = (int) ($_GET['id'] ?? 0);
 
-// Verify current assignment before loading Client details or response history.
-$client = require_client_access($id);
-
 $client = fetch_one("
 SELECT
     c.*,
@@ -36,36 +33,37 @@ $oldCompanies = fetch_all("
 
 /* ---------------- FOLLOW UPS ---------------- */
 
-$followups = can_view_field('section_followup_history') ? fetch_all(
-
-    "
-SELECT
-
-f.*,
-
-u.name AS created_name
-
-FROM follow_ups f
-
-LEFT JOIN users u
-
-ON u.id=f.created_by
-
-WHERE f.client_id=?
-
-ORDER BY f.followup_date DESC
-
-",
-
+$followups = fetch_all(
+    "SELECT
+        f.*,
+        u.name AS created_name,
+        au.name AS assigned_name,
+        CASE
+            WHEN f.status IN ('Scheduled', 'Pending', 'Overdue')
+                 AND f.followup_date < NOW()
+                THEN 'Missed'
+            WHEN f.status IS NULL OR TRIM(f.status) = ''
+                THEN CASE
+                    WHEN f.followup_date < NOW() THEN 'Missed'
+                    ELSE 'Scheduled'
+                END
+            WHEN f.status IN ('Pending', 'Overdue')
+                THEN 'Scheduled'
+            ELSE f.status
+        END AS display_status
+     FROM follow_ups f
+     LEFT JOIN users u ON u.id = f.created_by
+     LEFT JOIN users au ON au.id = f.assigned_to
+     WHERE f.client_id = ?
+     ORDER BY f.followup_date DESC, f.id DESC",
     [$id]
-
-) : [];
+);
 
 /*-------------------------------------------------------
 COMMUNICATIONS
 -------------------------------------------------------*/
 
-$communications = can_view_field('section_communication_timeline') ? fetch_all(
+$communications = fetch_all(
 
     "
 
@@ -89,13 +87,13 @@ ORDER BY cm.communication_date DESC
 
     [$id]
 
-) : [];
+);
 
 /*-------------------------------------------------------
 manual Responses
 -------------------------------------------------------*/
 
-$manualResponses = can_view_field('section_manual_response') ? fetch_all("
+$manualResponses = fetch_all("
 SELECT
 mr.*,
 u.name AS created_name
@@ -104,7 +102,7 @@ LEFT JOIN users u
 ON u.id = mr.created_by
 WHERE mr.client_id=?
 ORDER BY mr.created_at DESC
-", [$id]) : [];
+", [$id]);
 
 if (!$client) {
     redirect_path('modules/clients.php');
@@ -125,6 +123,16 @@ $showValue = static function ($value): string {
     $value = trim((string) ($value ?? ''));
     return $value !== '' ? esc($value) : '-';
 };
+
+$followupStatusClasses = [
+    'Scheduled' => 'status-scheduled',
+    'Completed' => 'status-completed',
+    'Missed' => 'status-missed',
+    'Rejected' => 'status-rejected',
+    'Not Appeared' => 'status-not-appeared',
+    'Rescheduled' => 'status-rescheduled',
+    'Hold' => 'status-hold'
+];
 
 $pageTitle = 'Interaction Details';
 $pageDescription = 'View full Interaction information';
@@ -147,12 +155,12 @@ include __DIR__ . '/../includes/sidebar.php';
 
                     <div class="d-flex align-items-center">
 
-                        <?php if (can_view_field('client_photo') && !empty($client['photo'])): ?>
+                        <?php if (!empty($client['photo'])): ?>
 
                             <img src="<?= BASE_URL . esc($client['photo']) ?>"
                                 style="width:90px;height:90px;border-radius:50%;object-fit:cover;margin-right:20px;">
 
-                        <?php elseif (can_view_field('client_photo')): ?>
+                        <?php else: ?>
 
                             <div style="
 width:90px;
@@ -177,26 +185,32 @@ margin-right:20px;
                         <div>
 
                             <h3 class="mb-1">
-                                <?= can_view_field('client_name') ? esc(trim($firstName . ' ' . $lastName)) : 'Client Record' ?>
+                                <?= esc(trim($firstName . ' ' . $lastName)) ?>
                             </h3>
 
-                            <?php if (can_view_field('client_designation')): ?>
                             <div class="text-muted">
+
                                 <?= esc($client['designation'] ?? '-') ?>
+
                             </div>
-                            <?php endif; ?>
 
                             <div class="mt-2">
 
-                                <?php if (can_view_field('client_status')): ?>
-                                <span class="badge bg-success"><?= esc($client['status'] ?? '-') ?></span>
-                                <?php endif; ?>
-                                <?php if (can_view_field('client_assigned')): ?>
-                                <span class="badge bg-secondary">Assigned: <?= esc($client['assigned_name'] ?? '-') ?></span>
-                                <?php endif; ?>
-                                <?php if (can_view_field('client_first_connected')): ?>
-                                <span class="badge bg-info text-dark">First Interaction: <?= esc($client['first_connected_name'] ?? '-') ?></span>
-                                <?php endif; ?>
+                                <span class="badge bg-success">
+                                    <?= esc($client['status'] ?? '-') ?>
+                                </span>
+
+                                <span class="badge bg-secondary">
+
+                                    Assigned :
+                                    <?= esc($client['assigned_name'] ?? '-') ?>
+
+                                </span>
+
+                                <span class="badge bg-info text-dark">
+                                    First Interaction :
+                                    <?= esc($client['first_connected_name'] ?? '-') ?>
+                                </span>
 
                             </div>
 
@@ -212,10 +226,13 @@ margin-right:20px;
 
                         </a>
 
-                        <?php if (($_SESSION['user']['role'] ?? '') !== 'Trainee'): ?>
                         <a href="<?= BASE_URL ?>modules/client_create.php?edit=<?= $client['id'] ?>"
-                            class="btn btn-primary">Edit Interaction</a>
-                        <?php endif; ?>
+                            class="btn btn-primary">
+
+                            Edit Interaction
+
+
+                        </a>
 
                     </div>
 
@@ -239,7 +256,6 @@ margin-right:20px;
 
                     <div class="card-body">
                         <div class="row g-4">
-                            <?php if (can_view_field('client_name')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Salutation</label>
                                 <h6><?= $showValue($client['salutation'] ?? '') ?></h6>
@@ -252,33 +268,23 @@ margin-right:20px;
                                 <label class="text-muted small">Last Name</label>
                                 <h6><?= $showValue($client['last_name'] ?? $lastName) ?></h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_designation')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Designation</label>
                                 <h6><?= $showValue($client['designation'] ?? '') ?></h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_company')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Company Name</label>
                                 <h6><?= $showValue($client['company_name'] ?? '') ?></h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_assigned')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Assigned User</label>
                                 <h6><?= $showValue($client['assigned_name'] ?? '') ?></h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_first_connected')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">First Connected By</label>
                                 <h6><?= $showValue($client['first_connected_name'] ?? '') ?></h6>
                             </div>
-                            <?php endif; ?>
 
-                            <?php if (can_view_field('client_personal_email')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Personal Email ID</label>
                                 <h6>
@@ -287,8 +293,6 @@ margin-right:20px;
                                     <?php else: ?>-<?php endif; ?>
                                 </h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_business_email')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Business Email ID</label>
                                 <h6>
@@ -298,10 +302,8 @@ margin-right:20px;
                                     <?php else: ?>-<?php endif; ?>
                                 </h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_mobile')): ?>
                             <div class="col-md-6">
-                                <label class="text-muted small">Business Mobile Number</label>
+                                <label class="text-muted small">Mobile Number</label>
                                 <h6>
                                     <?php if (!empty($client['phone_number'])): ?>
                                         <a
@@ -309,8 +311,6 @@ margin-right:20px;
                                     <?php else: ?>-<?php endif; ?>
                                 </h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_whatsapp')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Personal Mobile Number</label>
                                 <h6>
@@ -321,8 +321,6 @@ margin-right:20px;
                                     <?php else: ?>-<?php endif; ?>
                                 </h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_office_phone')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Office Telephone</label>
                                 <h6>
@@ -332,8 +330,6 @@ margin-right:20px;
                                     <?php else: ?>-<?php endif; ?>
                                 </h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_status')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Status</label>
                                 <h6>
@@ -342,21 +338,15 @@ margin-right:20px;
                                     </span>
                                 </h6>
                             </div>
-                            <?php endif; ?>
 
-                            <?php if (can_view_field('client_person_address')): ?>
                             <div class="col-md-12">
                                 <label class="text-muted small">Person Address</label>
                                 <h6><?= $showValue($client['person_address'] ?? '') ?></h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_company')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Current Company</label>
                                 <h6><?= $showValue($client['company_name'] ?? '') ?></h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_location')): ?>
                             <div class="col-md-6">
                                 <label class="text-muted small">Person City</label>
                                 <h6><?= $showValue($client['person_city'] ?? '') ?></h6>
@@ -365,8 +355,6 @@ margin-right:20px;
                                 <label class="text-muted small">Person Country</label>
                                 <h6><?= $showValue($client['person_country'] ?? '') ?></h6>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_company')): ?>
                             <div class="col-md-12">
                                 <label class="text-muted small">Old Companies</label>
                                 <div class="mt-2">
@@ -381,8 +369,6 @@ margin-right:20px;
                                     <?php endif; ?>
                                 </div>
                             </div>
-                            <?php endif; ?>
-                            <?php if (can_view_field('client_linkedin')): ?>
                             <div class="col-md-12">
                                 <label class="text-muted small">LinkedIn Profile URL</label>
                                 <h6>
@@ -394,7 +380,6 @@ margin-right:20px;
                                     <?php else: ?>-<?php endif; ?>
                                 </h6>
                             </div>
-                            <?php endif; ?>
                         </div>
                     </div>
                 </div>
@@ -403,7 +388,6 @@ margin-right:20px;
             <!-- Right Side -->
             <div class="col-lg-4">
 
-                <?php if (can_view_field('client_photo')): ?>
                 <div class="card shadow-sm mb-4">
 
                     <div class="card-header bg-white">
@@ -429,9 +413,7 @@ margin-right:20px;
                     </div>
 
                 </div>
-                <?php endif; ?>
 
-                <?php if (can_view_field('client_visiting_card')): ?>
                 <div class="card shadow-sm">
 
                     <div class="card-header bg-white">
@@ -466,7 +448,6 @@ margin-right:20px;
                     </div>
 
                 </div>
-                <?php endif; ?>
 
             </div>
 
@@ -475,7 +456,6 @@ margin-right:20px;
         <div class="row mt-4">
 
             <!-- Referral Information -->
-            <?php if (can_view_field('client_referral')): ?>
             <div class="col-lg-6">
 
                 <div class="card shadow-sm h-100">
@@ -519,10 +499,7 @@ margin-right:20px;
 
             </div>
 
-            <?php endif; ?>
-
             <!-- Event Information -->
-            <?php if (can_view_field('client_events')): ?>
             <div class="col-lg-6">
 
                 <div class="card shadow-sm h-100">
@@ -575,10 +552,8 @@ margin-right:20px;
             </div>
 
         </div>
-            <?php endif; ?>
 
 
-        <?php if (can_view_field('client_notes')): ?>
         <div class="card shadow-sm mt-4">
 
             <div class="card-header bg-white">
@@ -612,10 +587,9 @@ margin-right:20px;
 
             </div>
         </div>
-        <?php endif; ?>
 
         <!-- follow_ups -->
-        <?php if (can_view_field('section_followup_history')): ?>
+
         <div class="card shadow-sm mt-4">
 
             <div class="card-header bg-white">
@@ -679,9 +653,9 @@ margin-right:20px;
 
                                         <td>
 
-                                            <span class="badge <?= status_badge_class($row['status']) ?>">
+                                            <span class="badge followup-status <?= esc($followupStatusClasses[$row['display_status']] ?? 'status-neutral') ?>">
 
-                                                <?= esc($row['status']) ?>
+                                                <?= esc($row['display_status']) ?>
 
                                             </span>
 
@@ -714,8 +688,19 @@ margin-right:20px;
             </div>
 
         </div>
-        <?php endif; ?>
 
+
+<style>
+.followup-status { display:inline-block; padding:6px 11px; border-radius:20px; font-weight:600; font-size:12px; line-height:1.2; }
+.followup-status.status-scheduled { background:#dbeafe; color:#1d4ed8; }
+.followup-status.status-completed { background:#dcfce7; color:#166534; }
+.followup-status.status-missed { background:#fee2e2; color:#b91c1c; }
+.followup-status.status-rejected { background:#fce7f3; color:#9d174d; }
+.followup-status.status-not-appeared { background:#ffedd5; color:#9a3412; }
+.followup-status.status-rescheduled { background:#ede9fe; color:#6d28d9; }
+.followup-status.status-hold { background:#fef3c7; color:#92400e; }
+.followup-status.status-neutral { background:#e5e7eb; color:#374151; }
+</style>
 
         <!-- COMMUNICATIONS part
          -->
@@ -774,7 +759,6 @@ margin-right:20px;
      MANUAL RESPONSE
 ========================================================= -->
 
-        <?php if (can_view_field('section_manual_response')): ?>
         <div class="card shadow-sm mt-4" id="manual-response">
 
             <!-- HEADER -->
@@ -818,7 +802,7 @@ margin-right:20px;
 
                                 <option value="">Select</option>
 
-                                <option value="Client">Interaction</option>
+                                <option value="Client">Contacts</option>
 
                                 <option value="<?= esc($_SESSION['user']['name'] ?? '') ?>">
                                     <?= esc($_SESSION['user']['name'] ?? 'User') ?>
@@ -1090,9 +1074,7 @@ margin-right:20px;
 
 
         <!-- manual respons end  -->
-        <?php endif; ?>
 
-        <?php if (can_view_field('section_communication_timeline')): ?>
         <div class="card shadow-sm mt-4">
 
             <div class="card-header">
@@ -1285,7 +1267,6 @@ margin-right:20px;
             </div>
 
         </div>
-        <?php endif; ?>
     </div>
 
 </main>

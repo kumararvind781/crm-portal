@@ -67,6 +67,13 @@ if ($editId) {
         http_response_code(404);
         exit('Follow-up not found or access denied.');
     }
+    if (
+        in_array(($editItem['status'] ?? ''), ['Scheduled', 'Pending', 'Overdue'], true)
+        && !empty($editItem['followup_date'])
+        && strtotime($editItem['followup_date']) < time()
+    ) {
+        $editItem['status'] = 'Missed';
+    }
 }
 
 
@@ -87,7 +94,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         : null;
 
     $date = $_POST['followup_date'] ?? '';
-    $status = trim($_POST['status'] ?? 'Pending');
+    $status = trim($_POST['status'] ?? 'Scheduled');
     $platform = trim($_POST['platform'] ?? 'Call');
     $assignedTo = (int)($_POST['assigned_to'] ?? 0);
     if (!can_view_all_records() && !can_access_assigned_record($assignedTo)) $assignedTo = current_user_id();
@@ -243,10 +250,16 @@ $followups = fetch_all("
         au.name AS assigned_name,
 
         CASE
-            WHEN f.status = 'Pending' AND f.followup_date < NOW()
-                THEN 'Overdue'
+            WHEN f.status IN ('Scheduled', 'Pending', 'Overdue')
+                 AND f.followup_date < NOW()
+                THEN 'Missed'
             WHEN f.status IS NULL OR TRIM(f.status) = ''
-                THEN 'Pending'
+                THEN CASE
+                    WHEN f.followup_date < NOW() THEN 'Missed'
+                    ELSE 'Scheduled'
+                END
+            WHEN f.status IN ('Pending', 'Overdue')
+                THEN 'Scheduled'
             ELSE f.status
         END AS display_status
 
@@ -268,23 +281,33 @@ $followups = fetch_all("
 
     ORDER BY
         CASE
-            WHEN f.status = 'Overdue'
-                OR (f.status = 'Pending' AND f.followup_date < NOW())
-                THEN 1
-            WHEN f.status = 'Pending'
-                THEN 2
-            WHEN f.status = 'Hold'
-                THEN 3
-            WHEN f.status = 'Completed'
-                THEN 4
-            ELSE 5
+            WHEN (f.status IN ('Scheduled', 'Pending', 'Overdue') OR f.status IS NULL OR TRIM(f.status) = '')
+                 AND f.followup_date >= NOW() THEN 1
+            WHEN f.status = 'Completed' THEN 2
+            WHEN (f.status IN ('Scheduled', 'Pending', 'Overdue') OR f.status IS NULL OR TRIM(f.status) = '')
+                 AND f.followup_date < NOW() THEN 3
+            WHEN f.status = 'Missed' THEN 3
+            WHEN f.status = 'Rejected' THEN 4
+            WHEN f.status = 'Not Appeared' THEN 5
+            WHEN f.status = 'Rescheduled' THEN 6
+            WHEN f.status = 'Hold' THEN 7
+            ELSE 8
         END ASC,
-
         f.followup_date DESC,
         f.id DESC
 ", $followupScopeParams);
 
 
+
+$followupStatusClasses = [
+    'Scheduled' => 'status-scheduled',
+    'Completed' => 'status-completed',
+    'Missed' => 'status-missed',
+    'Rejected' => 'status-rejected',
+    'Not Appeared' => 'status-not-appeared',
+    'Rescheduled' => 'status-rescheduled',
+    'Hold' => 'status-hold'
+];
 
 include __DIR__ . '/../includes/header.php';
 include __DIR__ . '/../includes/sidebar.php';
@@ -368,21 +391,25 @@ $users = fetch_all("SELECT id, name FROM users ORDER BY name");
                         <?php
 
                         $statusList = [
-
-                            'Pending',
-
+                            'Scheduled',
                             'Completed',
-
-                            'Overdue',
+                            'Missed',
+                            'Rejected',
+                            'Not Appeared',
+                            'Rescheduled',
                             'Hold'
-
                         ];
+                        $currentStatus = $editItem['status'] ?? 'Scheduled';
+                        // Keep legacy values visible while editing old records; new selections use the updated list.
+                        if ($currentStatus !== '' && !in_array($currentStatus, $statusList, true)) {
+                            array_unshift($statusList, $currentStatus);
+                        }
 
                         foreach ($statusList as $status):
 
                             ?>
 
-                            <option value="<?= $status ?>" <?= (($editItem['status'] ?? 'Pending') == $status)
+                            <option value="<?= $status ?>" <?= ($currentStatus == $status)
 
                                   ? 'selected'
 
@@ -403,8 +430,12 @@ $users = fetch_all("SELECT id, name FROM users ORDER BY name");
                     <select name="platform" class="form-control">
                         <option value="" selected>Select Platform</option>
                         <?php
-                        $platforms = ['Call', 'Email', 'WhatsApp', 'Meeting'];
+                        $platforms = ['Call', 'Whatsapp', 'Online meeting', 'Personal meeting', 'Email'];
                         $currentPlatform = $editItem['platform'] ?? '';
+                        // Preserve any legacy platform value when editing an older follow-up.
+                        if ($currentPlatform !== '' && !in_array($currentPlatform, $platforms, true)) {
+                            array_unshift($platforms, $currentPlatform);
+                        }
                         foreach ($platforms as $p):
                             ?>
                             <option value="<?= esc($p) ?>" <?= $currentPlatform === $p ? 'selected' : '' ?>>
@@ -535,7 +566,7 @@ $users = fetch_all("SELECT id, name FROM users ORDER BY name");
 
                                     <td>
 
-                                        <span class="badge <?= status_badge_class($row['display_status']) ?>">
+                                        <span class="badge followup-status <?= esc($followupStatusClasses[$row['display_status']] ?? 'status-neutral') ?>">
                                             <?= esc($row['display_status']) ?>
                                         </span>
 
@@ -607,6 +638,18 @@ $users = fetch_all("SELECT id, name FROM users ORDER BY name");
     </section>
 
 </main>
+
+<style>
+.followup-status { display:inline-block; padding:6px 11px; border-radius:20px; font-weight:600; font-size:12px; line-height:1.2; }
+.followup-status.status-scheduled { background:#dbeafe; color:#1d4ed8; }
+.followup-status.status-completed { background:#dcfce7; color:#166534; }
+.followup-status.status-missed { background:#fee2e2; color:#b91c1c; }
+.followup-status.status-rejected { background:#fce7f3; color:#9d174d; }
+.followup-status.status-not-appeared { background:#ffedd5; color:#9a3412; }
+.followup-status.status-rescheduled { background:#ede9fe; color:#6d28d9; }
+.followup-status.status-hold { background:#fef3c7; color:#92400e; }
+.followup-status.status-neutral { background:#e5e7eb; color:#374151; }
+</style>
 
 <script>function searchFollowups() { let input = document.getElementById('followupSearch').value.toLowerCase(), rows = document.querySelectorAll('table tbody tr'); rows.forEach(row => row.style.display = row.innerText.toLowerCase().includes(input) ? '' : 'none'); }</script>
 

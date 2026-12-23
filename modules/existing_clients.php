@@ -2,8 +2,8 @@
 require_once __DIR__ . '/../includes/functions.php';
 require_login();
 
-$pageTitle = 'Existing Clients';
-$pageDescription = 'Contacts associated with Existing or Old companies.';
+$pageTitle = 'Existing Contacts';
+$pageDescription = 'Contacts associated with Existing or Former Client companies.';
 $showPhoto = can_view_field('client_photo');
 $showName = can_view_field('client_name');
 $showStatus = can_view_field('client_status');
@@ -18,7 +18,7 @@ $clients = fetch_all("
     FROM clients c
     INNER JOIN companies co ON co.id = c.company_id
     LEFT JOIN users u ON u.id = c.assigned_to
-    WHERE {$scopeSql} AND co.status IN ('Existing','Old')
+    WHERE {$scopeSql} AND co.status IN ('Existing','Former Client')
     ORDER BY co.company_name ASC, c.name ASC
 ", $scopeParams);
 
@@ -29,7 +29,7 @@ include __DIR__ . '/../includes/sidebar.php';
 <?php include __DIR__ . '/../includes/topbar.php'; ?>
 <section class="panel full-list-panel">
     <div class="panel-header">
-        <div><h3>Existing Clients</h3><p>All contacts currently linked to Existing or Old companies.</p></div>
+        <div><h3>Existing Contacts</h3><p>All contacts currently linked to Existing or Former Client companies.</p></div>
     </div>
     <div class="table-wrap">
     <table>
@@ -45,7 +45,7 @@ include __DIR__ . '/../includes/sidebar.php';
             <th>Action</th>
         </tr></thead>
         <tbody>
-        <?php if (!$clients): ?><tr><td colspan="10" class="text-center">No existing clients found.</td></tr><?php else: foreach ($clients as $row):
+        <?php if (!$clients): ?><tr><td colspan="10" class="text-center">No existing contacts found.</td></tr><?php else: foreach ($clients as $row):
             $fullName=trim($row['name'] ?? '');
             $firstName=trim($row['first_name'] ?? '');
             $lastName=trim($row['last_name'] ?? '');

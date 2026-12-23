@@ -242,11 +242,11 @@ include __DIR__ . '/../includes/sidebar.php';
 
                     <select name="status">
 
-                        <option value="In Process" selected>In Process</option>
+                        <option value="In Discussion" selected>In Discussion</option>
+                        <option value="Company Closed">Company Closed</option>
+                        <option value="Future Followed Up">Future Followed Up</option>
                         <option value="Existing">Existing</option>
-                        <option value="Old">Old</option>
-                        <option value="Inactive">Inactive</option>
-                        <option value="Hold">Hold</option>
+                        <option value="Former Client">Former Client</option>
 
                     </select>
 

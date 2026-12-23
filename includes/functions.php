@@ -125,13 +125,41 @@ function status_badge_class(string $status): string {
 function page_title(): string { return $GLOBALS['pageTitle'] ?? 'Unire Portal'; }
 function page_description(): string { return $GLOBALS['pageDescription'] ?? 'Track clients, uploads, reminders and team activity in one place.'; }
 function active_nav(string $page): string { return basename($_SERVER['PHP_SELF']) === $page ? 'active' : ''; }
-function upload_card_file(array $file): ?string {
-    if (($file['error'] ?? 1) !== 0) return null;
-    $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-    if (!in_array($ext, ['jpg','jpeg','png','webp'], true)) return null;
-    $name = 'card_' . time() . '_' . mt_rand(1000,9999) . '.' . $ext;
-    $target = __DIR__ . '/../uploads/' . $name;
-    if (move_uploaded_file($file['tmp_name'], $target)) return 'uploads/' . $name;
+/**
+ * Save an uploaded image/card using its original filename.
+ * A deterministic content-hash folder prevents different clients' files with
+ * the same filename from overwriting each other, while keeping the filename
+ * itself unchanged (for example uploads/ab12.../arvind.jpeg).
+ */
+function upload_card_file(array $file, bool $allowPdf = false): ?string {
+    if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) return null;
+    if (empty($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) return null;
+
+    $originalName = (string)($file['name'] ?? '');
+    $ext = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
+    $allowed = $allowPdf ? ['jpg', 'jpeg', 'png', 'webp', 'pdf'] : ['jpg', 'jpeg', 'png', 'webp'];
+    if (!in_array($ext, $allowed, true)) return null;
+
+    // Keep the uploaded basename, but remove path/control characters.
+    $baseName = pathinfo(basename(str_replace('\\', '/', $originalName)), PATHINFO_FILENAME);
+    $baseName = preg_replace('/[^\pL\pN._ -]/u', '_', $baseName);
+    $baseName = trim((string)$baseName, " .\t\n\r\0\x0B");
+    if ($baseName === '') $baseName = 'upload';
+    $safeName = $baseName . '.' . $ext;
+
+    // Stable per-file directory: same original filename remains intact and
+    // same-named uploads with different contents cannot overwrite one another.
+    $contentHash = hash_file('sha256', $file['tmp_name']);
+    if (!$contentHash) return null;
+    $folder = substr($contentHash, 0, 16);
+    $uploadRoot = __DIR__ . '/../uploads';
+    $targetDir = $uploadRoot . '/' . $folder;
+    if (!is_dir($targetDir) && !mkdir($targetDir, 0755, true) && !is_dir($targetDir)) return null;
+
+    $target = $targetDir . '/' . $safeName;
+    if (move_uploaded_file($file['tmp_name'], $target)) {
+        return 'uploads/' . $folder . '/' . $safeName;
+    }
     return null;
 }
 function is_admin(): bool {

@@ -3,9 +3,15 @@ require_once __DIR__ . '/../includes/functions.php';
 require_login();
 
 $pageTitle = 'Search';
-$pageDescription = 'Search Interactions and companies.';
+$pageDescription = 'Search contacts and companies.';
 
 $q = trim($_GET['q'] ?? '');
+$searchTerm = $q;
+$statusOnlySearch = false;
+if (preg_match('/^(?:how many )?(?:clients|contacts) (?:are )?in (.+)$/i', $q, $statusMatch)) {
+    $searchTerm = trim($statusMatch[1]);
+    $statusOnlySearch = true;
+}
 $results = [];
 
 $visible = [
@@ -29,7 +35,7 @@ $visible = [
 ];
 
 if ($q !== '') {
-    $like = '%' . $q . '%';
+    $like = '%' . $searchTerm . '%';
     $searchable = [];
 
     $clientSearchMap = [
@@ -61,6 +67,10 @@ if ($q !== '') {
                 }
             }
         }
+    }
+
+    if ($statusOnlySearch) {
+        $searchable = can_view_field('client_status') ? ['c.status LIKE ?'] : [];
     }
 
     if ($searchable) {
@@ -108,6 +118,7 @@ include __DIR__ . '/../includes/sidebar.php';
     <section class="panel">
         <div class="panel-header">
             <h3>Search Results</h3>
+            <?php if ($q !== ''): ?><small class="text-muted"><?= count($results) ?> matching contact(s) found</small><?php endif; ?>
             <?php if ($q !== '' && !empty($results)): ?>
                 <a href="<?= BASE_URL ?>modules/search_export.php?q=<?= urlencode($q) ?>" class="btn btn-primary">
                     <i class="fa fa-file-excel"></i> Export Excel
@@ -116,7 +127,7 @@ include __DIR__ . '/../includes/sidebar.php';
         </div>
 
         <?php if ($q === ''): ?>
-            <p class="placeholder-text">Search Interactions and company information permitted for your account.</p>
+            <p class="placeholder-text">Search contacts and company information permitted for your account.</p>
         <?php elseif (empty($results)): ?>
             <p class="placeholder-text">No permitted records found for: <strong><?= esc($q) ?></strong></p>
         <?php else: ?>

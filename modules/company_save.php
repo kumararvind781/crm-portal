@@ -42,7 +42,7 @@ if ($id === 0) {
     $assigned_to = (int)($existingAssignment['assigned_to'] ?? current_user_id());
 }
 if ($assigned_to <= 0) $assigned_to = current_user_id();
-$status        = trim($_POST['status'] ?? 'Active');
+$status        = trim($_POST['status'] ?? 'In Discussion');
 $remarks       = trim($_POST['remarks'] ?? '');
 
 $systems = array_values(array_unique(array_filter(array_map(
@@ -211,6 +211,16 @@ if ($id === 0) {
             }
         }
 
+        $auditOld = [];
+        $auditNew = [];
+        foreach ($fieldNames as $index => $field) {
+            $before = $oldCompany[$field] ?? '';
+            $after = $data[$index] ?? '';
+            if ((string)$before !== (string)$after) {
+                $auditOld[$field] = $before;
+                $auditNew[$field] = $after;
+            }
+        }
         audit_log(
             'UPDATE',
             'Companies',
@@ -219,9 +229,10 @@ if ($id === 0) {
             (string) $id,
             'Company: ' . $company_name .
             ' | Changed fields: ' .
-            (empty($changedFields)
-                ? 'No field changes'
-                : implode(', ', $changedFields))
+            (empty($changedFields) ? 'No field changes' : implode(', ', $changedFields)),
+            [],
+            $auditOld,
+            $auditNew
         );
 
         $_SESSION['success'] = 'Company updated successfully.';

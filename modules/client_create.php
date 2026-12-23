@@ -4,13 +4,13 @@ require_once __DIR__ . '/../includes/audit.php';
 require_login();
 require_crm_write_access();
 
-$pageTitle = 'Add Interaction';
-$pageDescription = 'Create or update a full Interaction profile with Interaction and media details.';
+$pageTitle = 'Add Contact';
+$pageDescription = 'Create or update a full Contact profile with contact and media details.';
 
 $editId = (int) ($_GET['edit'] ?? 0);
 $client = $editId ? require_client_access($editId) : null;
 if ($client)
-    $pageTitle = 'Edit Interaction';
+    $pageTitle = 'Edit Contact';
 
 [$companyScopeSql, $companyScopeParams] = company_scope_condition('co');
 
@@ -40,17 +40,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $visitingCard = $existing['visiting_card'] ?? null;
 
     if (!empty($_FILES['photo']['name'])) {
-        $uploaded = upload_card_file($_FILES['photo']);
+        $uploaded = upload_card_file($_FILES['photo'], false);
         if ($uploaded) {
-            delete_file_if_exists($photo);
+            if ($photo !== $uploaded) {
+                delete_file_if_exists($photo);
+            }
             $photo = $uploaded;
         }
     }
 
     if (!empty($_FILES['visiting_card']['name'])) {
-        $uploadedCard = upload_card_file($_FILES['visiting_card']);
+        $uploadedCard = upload_card_file($_FILES['visiting_card'], true);
         if ($uploadedCard) {
-            delete_file_if_exists($visitingCard);
+            if ($visitingCard !== $uploadedCard) {
+                delete_file_if_exists($visitingCard);
+            }
             $visitingCard = $uploadedCard;
         }
     }
@@ -66,6 +70,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     $businessEmail = trim($_POST['business_email'] ?? '');
     $businessPhone = trim($_POST['business_phone'] ?? '');
+    $leadSource = trim($_POST['lead_source'] ?? '');
+
+    // Referral contacts must be selected from existing CRM contacts.
+    $referralName = trim($_POST['referred_by_name'] ?? '');
+    $referralCompany = trim($_POST['referred_by_company'] ?? '');
+    $referralNumber = trim($_POST['referred_by_number'] ?? '');
+    $referralEmail = trim($_POST['referred_by_email'] ?? '');
+    $referralClientId = (int)($_POST['referred_by_client_id'] ?? 0);
+    $previousReferralName = trim((string)($existing['referred_by_name'] ?? ''));
+    if ($referralClientId <= 0 && $referralName !== '' && $referralName === $previousReferralName) {
+        $referralClientId = (int)($existing['referred_by_client_id'] ?? 0);
+    }
+
+    if ($referralName !== '' && ($referralClientId > 0)) {
+        [$refScopeSql, $refScopeParams] = assigned_scope_condition('rc.assigned_to');
+        $referralContact = fetch_one(
+            "SELECT rc.id,
+                    COALESCE(NULLIF(rc.name, ''), CONCAT_WS(' ', rc.first_name, rc.last_name)) AS name,
+                    co.company_name AS company,
+                    COALESCE(NULLIF(rc.phone_number, ''), NULLIF(rc.business_phone, ''), NULLIF(rc.whatsapp_number, '')) AS phone,
+                    COALESCE(NULLIF(rc.email_id, ''), NULLIF(rc.business_email, '')) AS email
+             FROM clients rc
+             LEFT JOIN companies co ON co.id = rc.company_id
+             WHERE rc.id = ? AND {$refScopeSql}
+             LIMIT 1",
+            array_merge([$referralClientId], $refScopeParams)
+        );
+        if (!$referralContact) {
+            http_response_code(403);
+            exit('Selected referral contact is not available in your CRM access scope.');
+        }
+        $referralName = (string)$referralContact['name'];
+        $referralCompany = (string)($referralContact['company'] ?? '');
+        $referralNumber = (string)($referralContact['phone'] ?? '');
+        $referralEmail = (string)($referralContact['email'] ?? '');
+    } elseif ($referralName !== '' && $referralName !== $previousReferralName) {
+        http_response_code(422);
+        exit('Please select a referral contact from the existing CRM suggestions. Manual referral entry is not allowed.');
+    } elseif ($referralName === '') {
+        $referralCompany = $referralNumber = $referralEmail = '';
+    }
 
     // Keep the saved status if the edit form submits an empty/unmatched value.
     $postedStatus = trim($_POST['status'] ?? '');
@@ -123,11 +168,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         trim($_POST['linkedin_profile_url'] ?? ''),
         $visitingCard,
         trim($_POST['events_met_at'] ?? ''),
-        trim($_POST['referred_by_name'] ?? ''),
-        trim($_POST['referred_by_company'] ?? ''),
-        trim($_POST['referred_by_number'] ?? ''),
-        trim($_POST['referred_by_email'] ?? ''),
+        $referralName,
+        $referralCompany,
+        $referralNumber,
+        $referralEmail,
+        ($referralClientId > 0 ? $referralClientId : null),
         $clientStatus,
+        $leadSource,
         $assignedTo,
         !empty($_POST['first_connected_by']) ? (int) $_POST['first_connected_by'] : null,
         trim($_POST['notes'] ?? '')
@@ -189,7 +236,9 @@ if ($id) {
             referred_by_company=?,
             referred_by_number=?,
             referred_by_email=?,
+            referred_by_client_id=?,
             status=?,
+            lead_source=?,
             assigned_to=?,
             first_connected_by=?,
             notes=?
@@ -223,71 +272,24 @@ if ($id) {
             }
         }
 
-        audit_log(
-            'UPDATE',
-            'Clients',
-            'Client updated',
-            'client',
-            (string)$id,
-            'Updated fields: ' . implode(', ', $changedFields)
-        );
-
-        // Keep the parent company assigned to the same user as this client.
-        if ($newCompanyId && $assignedTo > 0) {
-            execute_query(
-                'UPDATE companies SET assigned_to = ? WHERE id = ?',
-                [$assignedTo, $newCompanyId]
-            );
-        }
-    }
-
-} else {
-
-    $inserted = execute_query(
-        'INSERT INTO clients
-        (
-            name,
-            salutation,
-            first_name,
-            last_name,
-            designation,
-            person_address,
-            company_id,
-            person_city,
-            person_country,
-            email_id,
-            business_email,
-            phone_number,
-            business_phone,
-            whatsapp_number,
-            photo,
-            linkedin_profile_url,
-            visiting_card,
-            events_met_at,
-            referred_by_name,
-            referred_by_company,
-            referred_by_number,
-            referred_by_email,
-            status,
-            assigned_to,
-            first_connected_by,
-            notes,
-            created_at
-        )
-        VALUES
-        (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())',
-        $params
-    );
-
-    if ($inserted) {
-        $newClientId = (int)$pdo->lastInsertId();
-
-        // Automatically assign the parent company to the client's assigned user.
-        if ($newCompanyId && $assignedTo > 0) {
-            execute_query(
-                'UPDATE companies SET assigned_to = ? WHERE id = ?',
-                [$assignedTo, $newCompanyId]
-            );
+        $auditOld = [];
+        $auditNew = [];
+        $clientAuditFields = [
+            'name', 'salutation', 'first_name', 'last_name', 'designation',
+            'person_address', 'company_id', 'person_city', 'person_country',
+            'email_id', 'business_email', 'phone_number', 'business_phone',
+            'whatsapp_number', 'photo', 'linkedin_profile_url', 'visiting_card',
+            'events_met_at', 'referred_by_name', 'referred_by_company',
+            'referred_by_number', 'referred_by_email', 'referred_by_client_id',
+            'status', 'lead_source', 'assigned_to', 'first_connected_by', 'notes'
+        ];
+        foreach ($clientAuditFields as $index => $field) {
+            $before = $oldClient[$field] ?? '';
+            $after = $params[$index] ?? '';
+            if ((string)$before !== (string)$after) {
+                $auditOld[$field] = $before;
+                $auditNew[$field] = $after;
+            }
         }
 
         audit_log(
@@ -431,11 +433,11 @@ include __DIR__ . '/../includes/sidebar.php';
         <div class="panel">
             <div class="panel-head p-4 p-lg-5 d-flex justify-content-between align-items-start flex-wrap gap-3">
                 <div>
-                    <div class="sub mb-1">Interaction Profile</div>
-                    <h2 class="fw-bold mb-1"><?php echo $client ? 'Edit Interaction' : 'Add New Interaction'; ?></h2>
-                    <div class="sub">Create or update a full Interaction profile with contact and media details.</div>
+                    <div class="sub mb-1">Contact Profile</div>
+                    <h2 class="fw-bold mb-1"><?php echo $client ? 'Edit Contact' : 'Add New Contact'; ?></h2>
+                    <div class="sub">Create or update a full contact profile with contact and media details.</div>
                 </div>
-                <a class="btn btn-light" href="<?php echo BASE_URL; ?>modules/clients.php">Back to Interactions</a>
+                <a class="btn btn-light" href="<?php echo BASE_URL; ?>modules/clients.php">Back to Contacts</a>
             </div>
 
             <div class="form-card">
@@ -572,61 +574,58 @@ include __DIR__ . '/../includes/sidebar.php';
                             value="<?php echo esc($client['events_met_at'] ?? ''); ?>">
                     </div>
 
-                    <div class="col-md-3">
+                    <div class="col-md-3 position-relative">
                         <label class="form-label">Referred By - Name</label>
-                        <input type="text" name="referred_by_name" class="form-control"
-                            value="<?php echo esc($client['referred_by_name'] ?? ''); ?>">
+                        <input type="text" id="referred_by_name" name="referred_by_name" class="form-control"
+                            value="<?php echo esc($client['referred_by_name'] ?? ''); ?>" autocomplete="off"
+                            placeholder="Type to search existing contacts">
+                        <input type="hidden" id="referred_by_client_id" name="referred_by_client_id" value="<?= (int)($client['referred_by_client_id'] ?? 0) ?>">
+                        <div id="referralSuggestions" class="list-group position-absolute shadow-sm" style="z-index:1050;max-height:220px;overflow:auto;display:none;min-width:280px;left:0;right:0;"></div>
+                        <small class="text-muted">Select a contact from the existing CRM records. New manual referrals are not allowed.</small>
                     </div>
 
                     <div class="col-md-3">
                         <label class="form-label">Referred By - Company</label>
-                        <input type="text" name="referred_by_company" class="form-control"
+                        <input type="text" id="referred_by_company" name="referred_by_company" class="form-control" readonly
                             value="<?php echo esc($client['referred_by_company'] ?? ''); ?>">
                     </div>
 
                     <div class="col-md-3">
                         <label class="form-label">Referred By - Number</label>
-                        <input type="tel" name="referred_by_number" class="form-control crm-phone" data-country-source="person_country"
+                        <input type="text" id="referred_by_number" name="referred_by_number" class="form-control" readonly
                             value="<?php echo esc($client['referred_by_number'] ?? ''); ?>">
                     </div>
 
                     <div class="col-md-3">
                         <label class="form-label">Referred By - Email</label>
-                        <input type="email" name="referred_by_email" class="form-control"
+                        <input type="text" id="referred_by_email" name="referred_by_email" class="form-control" readonly
                             value="<?php echo esc($client['referred_by_email'] ?? ''); ?>">
                     </div>
 
                     <div class="col-md-4">
-    <label class="form-label">Status</label>
+                        <label class="form-label">Lead Source</label>
+                        <select name="lead_source" class="form-select">
+                            <option value="">Select Lead Source</option>
+                            <?php foreach (['Reference', 'Website', 'Exhibition', 'Cold Call', 'LinkedIn', 'Email', 'Other'] as $source): ?>
+                                <option value="<?= esc($source) ?>" <?= (($client['lead_source'] ?? '') === $source) ? 'selected' : '' ?>>
+                                    <?= esc($source) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
 
-    <select name="status" class="form-select" required>
-        <option value="">Select Status</option>
-
-        <?php
-        $statusOptions = [
-            'Onboarded',
-            'Not Interested',
-            'In Discussion',
-            'On Hold',
-            'Stopped',
-            'To Be Followed Up',
-            'Not Responding'
-        ];
-        $savedStatus = trim((string)($client['status'] ?? ''));
-        if ($savedStatus !== '' && !in_array($savedStatus, $statusOptions, true)) {
-            array_unshift($statusOptions, $savedStatus);
-        }
-        foreach ($statusOptions as $s):
-        ?>
-
-            <option value="<?= htmlspecialchars($s) ?>"
-                <?= (($client['status'] ?? '') === $s) ? 'selected' : '' ?>>
-                <?= htmlspecialchars($s) ?>
-            </option>
-
-        <?php endforeach; ?>
-    </select>
-</div>
+                    <div class="col-md-4">
+                        <label class="form-label">Status</label>
+                        <?php $statusOptions = ['In Discussion', 'Not Responding', 'Not Interested', 'Not Relevant', 'Future Followed Up']; ?>
+                        <select name="status" class="form-select" required>
+                            <option value="" disabled <?= !in_array(($client['status'] ?? ''), $statusOptions, true) ? 'selected' : '' ?>>Select Status</option>
+                            <?php foreach ($statusOptions as $statusOption): ?>
+                                <option value="<?= esc($statusOption) ?>" <?= (($client['status'] ?? '') === $statusOption) ? 'selected' : '' ?>>
+                                    <?= esc($statusOption) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
 
                     <div class="col-md-4">
                         <label class="form-label">Assigned User</label>
@@ -665,7 +664,7 @@ include __DIR__ . '/../includes/sidebar.php';
                     <div class="col-12">
                         <div class="actions pt-2">
                             <button class="btn btn-primary px-4"
-                                type="submit"><?php echo $client ? 'Update Interaction' : 'Save Interaction'; ?></button>
+                                type="submit"><?php echo $client ? 'Update Contact' : 'Save Contact'; ?></button>
                             <a class="btn btn-outline-secondary"
                                 href="<?php echo BASE_URL; ?>modules/clients.php">Cancel</a>
                         </div>
@@ -675,6 +674,88 @@ include __DIR__ . '/../includes/sidebar.php';
         </div>
     </div>
 </main>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const nameInput = document.getElementById('referred_by_name');
+    const idInput = document.getElementById('referred_by_client_id');
+    const companyInput = document.getElementById('referred_by_company');
+    const phoneInput = document.getElementById('referred_by_number');
+    const emailInput = document.getElementById('referred_by_email');
+    const suggestions = document.getElementById('referralSuggestions');
+    if (!nameInput || !idInput || !suggestions) return;
+
+    let timer = null;
+    let requestNo = 0;
+    const originalReferralName = nameInput.value.trim();
+
+    nameInput.addEventListener('input', function () {
+        const q = this.value.trim();
+        idInput.value = '';
+        companyInput.value = '';
+        phoneInput.value = '';
+        emailInput.value = '';
+        clearTimeout(timer);
+        if (q.length < 2) {
+            suggestions.style.display = 'none';
+            suggestions.innerHTML = '';
+            return;
+        }
+        timer = setTimeout(async function () {
+            const current = ++requestNo;
+            try {
+                const response = await fetch('<?= BASE_URL ?>modules/client_reference_search.php?q=' + encodeURIComponent(q), {headers: {'Accept':'application/json'}});
+                if (!response.ok) throw new Error('Search failed');
+                const items = await response.json();
+                if (current !== requestNo) return;
+                suggestions.innerHTML = '';
+                items.forEach(function (item) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'list-group-item list-group-item-action';
+                    button.textContent = item.name + (item.company ? ' — ' + item.company : '');
+                    button.addEventListener('click', function () {
+                        nameInput.value = item.name || '';
+                        idInput.value = item.id || '';
+                        companyInput.value = item.company || '';
+                        phoneInput.value = item.phone || '';
+                        emailInput.value = item.email || '';
+                        suggestions.style.display = 'none';
+                        suggestions.innerHTML = '';
+                    });
+                    suggestions.appendChild(button);
+                });
+                if (!items.length) {
+                    const empty = document.createElement('div');
+                    empty.className = 'list-group-item text-muted';
+                    empty.textContent = 'No matching existing contact found. Manual entry is not available.';
+                    suggestions.appendChild(empty);
+                }
+                suggestions.style.display = 'block';
+            } catch (e) {
+                suggestions.style.display = 'none';
+            }
+        }, 220);
+    });
+
+    const form = nameInput.closest('form');
+    if (form) {
+        form.addEventListener('submit', function (event) {
+            const currentName = nameInput.value.trim();
+            const isUnchangedExistingValue = currentName !== '' && currentName === originalReferralName;
+            if (currentName !== '' && !idInput.value && !isUnchangedExistingValue) {
+                event.preventDefault();
+                nameInput.focus();
+                alert('Please select a referral contact from the existing CRM suggestions. Manual referral entry is not allowed.');
+            }
+        });
+    }
+
+    document.addEventListener('click', function (event) {
+        if (!suggestions.contains(event.target) && event.target !== nameInput) suggestions.style.display = 'none';
+    });
+});
+</script>
 
 <!-- International telephone fields are initialized globally in includes/footer.php. -->
 

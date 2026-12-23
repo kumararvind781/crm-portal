@@ -5,15 +5,17 @@ if (PHP_SAPI !== 'cli') {
 }
 
 /* Base URL */
-if (($_SERVER['HTTP_HOST'] ?? 'localhost') == 'localhost') {
+$host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+
+if (in_array($host, ['localhost', '127.0.0.1', '192.168.1.60'])) {
 
     define('BASE_URL', '/crm-portal/');
 
     // Local Database
     define('DB_HOST', 'localhost');
-    define('DB_NAME', 'crm_portal');      // Your local DB name
-    define('DB_USER', 'root');            // XAMPP default
-    define('DB_PASS', '');                // Empty password
+    define('DB_NAME', 'crm_portal');
+    define('DB_USER', 'root');
+    define('DB_PASS', '');
 
 } else {
 

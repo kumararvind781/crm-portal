@@ -143,40 +143,6 @@ function bu_allowed_enum(string $value, array $allowed, string $default): string
     return in_array($value, $allowed, true) ? $value : $default;
 }
 
-/** Resolve an Excel Assigned To value to an active CRM user.
- * Accepts an exact user name or email address. Duplicate names are rejected
- * so the importer never assigns a record to the wrong person.
- */
-function bu_resolve_assigned_user(PDO $pdo, string $value): array {
-    $value = trim($value);
-    if ($value === '') {
-        return ['id' => null, 'label' => 'Unassigned', 'error' => ''];
-    }
-
-    static $users = null;
-    if ($users === null) {
-        $users = $pdo->query("SELECT id, name, email FROM users WHERE status = 'Active'")->fetchAll(PDO::FETCH_ASSOC);
-    }
-
-    $needle = bu_norm($value);
-    $matches = [];
-    foreach ($users as $user) {
-        if (bu_norm($user['email'] ?? '') === $needle || bu_norm($user['name'] ?? '') === $needle) {
-            $matches[(int)$user['id']] = $user;
-        }
-    }
-
-    if (count($matches) === 1) {
-        $user = array_values($matches)[0];
-        return ['id' => (int)$user['id'], 'label' => (string)$user['name'], 'error' => ''];
-    }
-    if (count($matches) > 1) {
-        return ['id' => null, 'label' => $value, 'error' => 'More than one active user has this name. Enter the user email address instead.'];
-    }
-
-    return ['id' => null, 'label' => $value, 'error' => 'No active CRM user matched this Assigned To value. Enter an exact user name or email address.'];
-}
-
 
 function bu_make_preview(PDO $pdo, array $companyRows, array $clientRows): array {
     $companyMap = [];
@@ -187,89 +153,49 @@ function bu_make_preview(PDO $pdo, array $companyRows, array $clientRows): array
     foreach ($companyRows as $i => $r) {
         $name = bu_val($r, 'company_name');
         $key = bu_norm($name);
-        $assignedValue = bu_val($r, 'assigned_to', bu_val($r, 'assigned to'));
-        $assignedUser = bu_resolve_assigned_user($pdo, $assignedValue);
         if ($name === '') {
-            $companyPreview[] = ['row'=>$i+2, 'name'=>'', 'assigned'=>$assignedUser['label'], 'status'=>'SKIP', 'reason'=>'Company name is required.'];
-        } elseif ($assignedUser['error'] !== '') {
-            $companyPreview[] = ['row'=>$i+2, 'name'=>$name, 'assigned'=>$assignedValue, 'status'=>'SKIP', 'reason'=>'Assigned To: ' . $assignedUser['error']];
+            $companyPreview[] = ['row'=>$i+2, 'name'=>'', 'status'=>'SKIP', 'reason'=>'Company name is required.'];
         } elseif (isset($companyMap[$key])) {
-            $companyPreview[] = ['row'=>$i+2, 'name'=>$name, 'assigned'=>$assignedUser['label'], 'status'=>'SKIP', 'reason'=>'Company already exists in CRM or is duplicated in this workbook. Existing company will be used for client linking.'];
+            $companyPreview[] = ['row'=>$i+2, 'name'=>$name, 'status'=>'SKIP', 'reason'=>'Company already exists in CRM or is duplicated in this workbook. Existing company will be used for client linking.'];
         } else {
-            $companyPreview[] = ['row'=>$i+2, 'name'=>$name, 'assigned'=>$assignedUser['label'], 'status'=>'ADD', 'reason'=>'Ready to add.'];
+            $companyPreview[] = ['row'=>$i+2, 'name'=>$name, 'status'=>'ADD', 'reason'=>'Ready to add.'];
             $companyMap[$key] = 0; // Reserved for a new company in this workbook.
         }
     }
 
     $clientPreview = [];
     $seen = [];
-
-    // Duplicate rule: same normalized full client name within the same company.
-    // Phone and email are deliberately NOT used as duplicate keys.
-    $dupeCheck = $pdo->prepare("
-        SELECT id
-        FROM clients
-        WHERE company_id = :company_id
-          AND LOWER(TRIM(name)) = LOWER(TRIM(:name))
-        LIMIT 1
-    ");
-
+    $dupeCheck = $pdo->prepare("SELECT id FROM clients WHERE company_id = :company_id AND (phone = :phone OR (:email1 <> '' AND (email = :email2 OR email_id = :email3))) LIMIT 1");
     foreach ($clientRows as $i => $r) {
         $companyName = bu_val($r, 'company');
         $clientName = bu_val($r, 'name');
-        if ($clientName === '') {
-            $clientName = trim(bu_val($r, 'first_name') . ' ' . bu_val($r, 'last_name'));
-        }
-
+        if ($clientName === '') $clientName = trim(bu_val($r, 'first_name') . ' ' . bu_val($r, 'last_name'));
         $phone = bu_val($r, 'phone', bu_val($r, 'phone_number', bu_val($r, 'business_phone')));
         $email = bu_val($r, 'email', bu_val($r, 'email_id'));
         $reason = '';
-
-        $assignedValue = bu_val($r, 'assigned_to', bu_val($r, 'assigned to'));
-        $assignedUser = bu_resolve_assigned_user($pdo, $assignedValue);
-
-        if ($assignedUser['error'] !== '') {
-            $reason = 'Assigned To: ' . $assignedUser['error'];
-        } elseif ($companyName === '' || $clientName === '' || $phone === '') {
+        if ($companyName === '' || $clientName === '' || $phone === '') {
             $reason = 'Required field missing: name, company and phone are required.';
         } else {
             $companyKey = bu_norm($companyName);
-
             if (!array_key_exists($companyKey, $companyMap)) {
                 $reason = 'Company "' . $companyName . '" was not found in the Companies sheet or CRM.';
             } else {
                 $companyId = (int)$companyMap[$companyKey];
-                $nameKey = $companyKey . '|NAME|' . bu_norm($clientName);
-
-                if (isset($seen[$nameKey])) {
-                    $reason = 'Duplicate client with the same full name in this company in the uploaded workbook.';
+                $phoneKey = $companyKey . '|PHONE|' . bu_norm($phone);
+                $emailKey = $companyKey . '|EMAIL|' . bu_norm($email);
+                if (isset($seen[$phoneKey]) || ($email !== '' && isset($seen[$emailKey]))) {
+                    $reason = 'Duplicate client in this uploaded workbook (same company, phone and/or email).';
                 } else {
-                    $seen[$nameKey] = true;
-
+                    $seen[$phoneKey] = true;
+                    if ($email !== '') $seen[$emailKey] = true;
                     if ($companyId > 0) {
-                        $dupeCheck->execute([
-                            ':company_id' => $companyId,
-                            ':name' => $clientName
-                        ]);
-
-                        if ($dupeCheck->fetchColumn()) {
-                            $reason = 'A client with the same full name already exists in this company in CRM.';
-                        }
+                        $dupeCheck->execute([':company_id'=>$companyId, ':phone'=>$phone, ':email1'=>$email, ':email2'=>$email, ':email3'=>$email]);
+                        if ($dupeCheck->fetchColumn()) $reason = 'A client with the same phone number or email already exists in this company in CRM.';
                     }
                 }
             }
         }
-
-        $clientPreview[] = [
-            'row' => $i + 2,
-            'name' => $clientName,
-            'company' => $companyName,
-            'phone' => $phone,
-            'email' => $email,
-            'assigned' => $assignedUser['label'],
-            'status' => $reason === '' ? 'ADD' : 'SKIP',
-            'reason' => $reason === '' ? 'Ready to import.' : $reason
-        ];
+        $clientPreview[] = ['row'=>$i+2, 'name'=>$clientName, 'company'=>$companyName, 'phone'=>$phone, 'email'=>$email, 'status'=>$reason === '' ? 'ADD' : 'SKIP', 'reason'=>$reason === '' ? 'Ready to import.' : $reason];
     }
     return ['companies'=>$companyPreview, 'clients'=>$clientPreview];
 }
@@ -369,9 +295,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if ($companyName === '') { $stats['companies_skipped']++; continue; }
                     $key = bu_norm($companyName);
                     if (isset($companyMap[$key])) { $stats['companies_skipped']++; continue; }
-                    $assigned = bu_val($r, 'assigned_to', bu_val($r, 'assigned to'));
-                    $assignedUser = bu_resolve_assigned_user($pdo, $assigned);
-                    if ($assignedUser['error'] !== '') { $stats['companies_skipped']++; continue; }
+                    $assigned = bu_val($r, 'assigned_to');
                     $createdBy = bu_val($r, 'created_by');
                     $companyInsert->execute([
                         ':company_name'=>$companyName, ':address'=>bu_val($r,'address') ?: null,
@@ -382,7 +306,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':industry'=>bu_val($r,'industry') ?: null, ':systems_used'=>bu_val($r,'systems_used') ?: null,
                         ':prospect'=>bu_allowed_enum(bu_val($r,'prospect','Warm'),['Hot','Warm','Cold'],'Warm'),
                         ':lead_source'=>bu_val($r,'lead_source') ?: null,
-                        ':assigned_to'=>$assignedUser['id'],
+                        ':assigned_to'=>($assigned !== '' && ctype_digit($assigned)) ? (int)$assigned : null,
                         ':status'=>bu_allowed_enum(bu_val($r,'status','Active'),['Active','Pending','Inactive'],'Active'),
                         ':remarks'=>bu_val($r,'remarks') ?: null,
                         ':created_by'=>($createdBy !== '' && ctype_digit($createdBy)) ? (int)$createdBy : ($currentUserId ?: null)
@@ -392,51 +316,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $clientInsert = $pdo->prepare("INSERT INTO clients (name,salutation,first_name,last_name,designation,person_address,company_id,person_city,person_country,email_id,business_email,phone_number,business_phone,whatsapp_number,photo,linkedin_profile_url,visiting_card,events_met_at,referred_by_name,referred_by_company,referred_by_number,referred_by_email,company,phone,email,status,assigned_to,notes) VALUES (:name,:salutation,:first_name,:last_name,:designation,:person_address,:company_id,:person_city,:person_country,:email_id,:business_email,:phone_number,:business_phone,:whatsapp_number,:photo,:linkedin_profile_url,:visiting_card,:events_met_at,:referred_by_name,:referred_by_company,:referred_by_number,:referred_by_email,:company,:phone,:email,:status,:assigned_to,:notes)");
-
-                // Use the same duplicate rule during final import as in preview:
-                // same full name + same company. Phone/email do not determine duplicates.
-                $dupeCheck = $pdo->prepare("
-                    SELECT id
-                    FROM clients
-                    WHERE company_id = :company_id
-                      AND LOWER(TRIM(name)) = LOWER(TRIM(:name))
-                    LIMIT 1
-                ");
-
+                $dupeCheck = $pdo->prepare("SELECT id FROM clients WHERE company_id=:company_id AND (phone=:phone OR (:email1<>'' AND (email=:email2 OR email_id=:email3))) LIMIT 1");
                 foreach ($clientRows as $i => $r) {
-                    $companyName = bu_val($r, 'company');
-                    $clientName = bu_val($r, 'name');
-                    if ($clientName === '') {
-                        $clientName = trim(bu_val($r, 'first_name') . ' ' . bu_val($r, 'last_name'));
-                    }
-
-                    $phone = bu_val($r, 'phone', bu_val($r, 'phone_number', bu_val($r, 'business_phone')));
-                    // Resolve email for both the legacy email field and email_id.
-                    $email = bu_val($r, 'email', bu_val($r, 'email_id'));
-
-                    if ($companyName === '' || $clientName === '' || $phone === '') {
-                        $stats['clients_skipped']++;
-                        continue;
-                    }
-
+                    $companyName = bu_val($r,'company');
+                    $clientName = bu_val($r,'name');
+                    if ($clientName === '') $clientName = trim(bu_val($r,'first_name').' '.bu_val($r,'last_name'));
+                    $phone = bu_val($r,'phone',bu_val($r,'phone_number',bu_val($r,'business_phone')));
+                    if ($companyName === '' || $clientName === '' || $phone === '') { $stats['clients_skipped']++; continue; }
                     $companyId = $companyMap[bu_norm($companyName)] ?? null;
-                    if (!$companyId) {
-                        $stats['clients_skipped']++;
-                        continue;
-                    }
-
-                    $dupeCheck->execute([
-                        ':company_id' => $companyId,
-                        ':name' => $clientName
-                    ]);
-
-                    if ($dupeCheck->fetchColumn()) {
-                        $stats['clients_skipped']++;
-                        continue;
-                    }
-                    $assigned = bu_val($r, 'assigned_to', bu_val($r, 'assigned to'));
-                    $assignedUser = bu_resolve_assigned_user($pdo, $assigned);
-                    if ($assignedUser['error'] !== '') { $stats['clients_skipped']++; continue; }
+                    if (!$companyId) { $stats['clients_skipped']++; continue; }
+                    $email = bu_val($r,'email',bu_val($r,'email_id'));
+                    $dupeCheck->execute([':company_id'=>$companyId,':phone'=>$phone,':email1'=>$email,':email2'=>$email,':email3'=>$email]);
+                    if ($dupeCheck->fetchColumn()) { $stats['clients_skipped']++; continue; }
+                    $assigned = bu_val($r,'assigned_to');
                     $clientInsert->execute([
                         ':name'=>$clientName, ':salutation'=>bu_val($r,'salutation') ?: null,
                         ':first_name'=>bu_val($r,'first_name') ?: null, ':last_name'=>bu_val($r,'last_name') ?: null,
@@ -451,18 +343,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':referred_by_number'=>bu_val($r,'referred_by_number') ?: null, ':referred_by_email'=>bu_val($r,'referred_by_email') ?: null,
                         ':company'=>$companyName, ':phone'=>$phone, ':email'=>$email ?: null,
                         ':status'=>bu_allowed_enum(bu_val($r,'status','Active'),['Active','Pending','Qualified','Inactive'],'Active'),
-                        ':assigned_to'=>$assignedUser['id'],
+                        ':assigned_to'=>($assigned !== '' && ctype_digit($assigned)) ? (int)$assigned : null,
                         ':notes'=>bu_val($r,'notes') ?: null
                     ]);
-
-                    // Keep the parent company assigned to the same user as the imported client.
-                    // If several clients under one company have different assignees, the last
-                    // successfully imported client determines the company's assigned user.
-                    if (!empty($assignedUser['id'])) {
-                        $companyAssign = $pdo->prepare('UPDATE companies SET assigned_to = ? WHERE id = ?');
-                        $companyAssign->execute([(int)$assignedUser['id'], (int)$companyId]);
-                    }
-
                     $stats['clients_added']++;
                 }
                 $pdo->commit();
@@ -563,13 +446,13 @@ include __DIR__ . '/../includes/sidebar.php';
                     <h3 style="margin-top:22px">Client-wise Import Status</h3>
                     <div style="overflow-x:auto">
                     <table class="bu-table">
-                        <thead><tr><th>Excel Row</th><th>Client</th><th>Company</th><th>Phone</th><th>Email</th><th>Assigned To</th><th>Status</th><th>Reason</th></tr></thead>
+                        <thead><tr><th>Excel Row</th><th>Client</th><th>Company</th><th>Phone</th><th>Email</th><th>Status</th><th>Reason</th></tr></thead>
                         <tbody>
                         <?php foreach ($preview['clients'] as $item): ?>
                             <tr>
                                 <td><?= (int)$item['row'] ?></td><td><?= bu_h($item['name']) ?></td>
                                 <td><?= bu_h($item['company']) ?></td><td><?= bu_h($item['phone']) ?></td>
-                                <td><?= bu_h($item['email']) ?></td><td><?= bu_h($item['assigned'] ?? 'Unassigned') ?></td>
+                                <td><?= bu_h($item['email']) ?></td>
                                 <td><span class="bu-status <?= $item['status']==='ADD'?'is-add':'is-skip' ?>"><?= bu_h($item['status']) ?></span></td>
                                 <td><?= bu_h($item['reason']) ?></td>
                             </tr>
@@ -580,9 +463,9 @@ include __DIR__ . '/../includes/sidebar.php';
                     <details style="margin-top:18px">
                         <summary style="cursor:pointer;font-weight:600">View company import details</summary>
                         <div style="overflow-x:auto;margin-top:10px">
-                        <table class="bu-table"><thead><tr><th>Excel Row</th><th>Company</th><th>Assigned To</th><th>Status</th><th>Reason</th></tr></thead><tbody>
+                        <table class="bu-table"><thead><tr><th>Excel Row</th><th>Company</th><th>Status</th><th>Reason</th></tr></thead><tbody>
                         <?php foreach ($preview['companies'] as $item): ?>
-                            <tr><td><?= (int)$item['row'] ?></td><td><?= bu_h($item['name']) ?></td><td><?= bu_h($item['assigned'] ?? 'Unassigned') ?></td><td><span class="bu-status <?= $item['status']==='ADD'?'is-add':'is-skip' ?>"><?= bu_h($item['status']) ?></span></td><td><?= bu_h($item['reason']) ?></td></tr>
+                            <tr><td><?= (int)$item['row'] ?></td><td><?= bu_h($item['name']) ?></td><td><span class="bu-status <?= $item['status']==='ADD'?'is-add':'is-skip' ?>"><?= bu_h($item['status']) ?></span></td><td><?= bu_h($item['reason']) ?></td></tr>
                         <?php endforeach; ?>
                         </tbody></table></div>
                     </details>
@@ -598,7 +481,7 @@ include __DIR__ . '/../includes/sidebar.php';
                 <h3><i class="fa-solid fa-file-excel"></i> Upload Excel Workbook</h3>
                 <p class="bu-help">
                     Select one .xlsx file containing two sheets named <b>Companies</b> and <b>Clients</b>.
-                    Companies are processed first, then each client is linked using the company name. The <b>assigned_to</b> column accepts an active CRM user name or email address.
+                    Companies are processed first, then each client is linked using the company name.
                 </p>
 
                 <form method="post" enctype="multipart/form-data">
