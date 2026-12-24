@@ -98,7 +98,9 @@ include __DIR__ . '/includes/sidebar.php';
                 <div class="stat-content">
                     <span>Open Follow-ups</span>
                     <?php
-                    $openFollowups = (int) ($stats['pending'] ?? 0) + (int) ($stats['overdue'] ?? 0);
+                    $followupStatuses = $stats['followup_statuses'] ?? [];
+                    $openFollowups = (int) ($followupStatuses['Scheduled'] ?? $stats['pending'] ?? 0)
+                        + (int) ($followupStatuses['Missed'] ?? $stats['overdue'] ?? 0);
                     ?>
                     <h3><?= $openFollowups ?></h3>
                 </div>
@@ -189,8 +191,8 @@ include __DIR__ . '/includes/sidebar.php';
                     <div class="follow-item">
                         <strong><?= esc($item['client_name']) ?></strong>
                         <p><?= date('d M, h:i A', strtotime($item['followup_date'])) ?> · <?= esc($item['notes']) ?></p>
-                        <span class="badge <?= status_badge_class($item['status']) ?>">
-    <?= esc($item['status']) ?>
+                        <span class="badge <?= status_badge_class($item['display_status'] ?? $item['status'] ?? '') ?>">
+    <?= esc($item['display_status'] ?? $item['status'] ?? '') ?>
 </span>
                     </div>
                 <?php endforeach; ?>
@@ -207,11 +209,17 @@ include __DIR__ . '/includes/sidebar.php';
     const growthLabels = <?= json_encode(array_column($growth, 'month_name')) ?>;
     const growthData = <?= json_encode(array_map('intval', array_column($growth, 'total'))) ?>;
 
-    const statusData = <?= json_encode([
-        (int) ($stats['pending'] ?? 0),
-        (int) ($stats['completed'] ?? 0),
-        (int) ($stats['overdue'] ?? 0),
-    ]) ?>;
+    const followupStatuses = <?= json_encode($stats['followup_statuses'] ?? [
+        'Scheduled' => (int) ($stats['pending'] ?? 0),
+        'Completed' => (int) ($stats['completed'] ?? 0),
+        'Missed' => (int) ($stats['overdue'] ?? 0),
+        'Rejected' => 0,
+        'Not Appeared' => 0,
+        'Rescheduled' => 0,
+        'Hold' => 0,
+    ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
+    const statusLabels = ['Scheduled', 'Completed', 'Missed', 'Rejected', 'Not Appeared', 'Rescheduled', 'Hold'];
+    const statusData = statusLabels.map(status => Number(followupStatuses[status] || 0));
 </script>
 
 <!-- Chart.js config -->
@@ -261,10 +269,10 @@ include __DIR__ . '/includes/sidebar.php';
             new Chart(statusCtx, {
                 type: 'doughnut',
                 data: {
-                    labels: ['Pending', 'Completed', 'Overdue'],
+                    labels: statusLabels,
                     datasets: [{
                         data: statusData,
-                        backgroundColor: ['#f7b500', '#1f8f5f', '#e63946'],
+                        backgroundColor: ['#3b82f6', '#1f8f5f', '#e63946', '#dc2626', '#f59e0b', '#8b5cf6', '#64748b'],
                         borderWidth: 0
                     }]
                 },
