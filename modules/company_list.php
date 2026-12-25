@@ -25,9 +25,18 @@ $params = $companyScopeParams;
 if ($search !== '') {
     $term = '%' . $search . '%';
     $searchParts = [];
-    if ($showCompanyName) { $searchParts[] = 'c.company_name LIKE ?'; $params[] = $term; }
-    if ($showCompanyLocation) { $searchParts[] = 'c.city LIKE ?'; $params[] = $term; }
-    if ($showIndustry) { $searchParts[] = 'c.industry LIKE ?'; $params[] = $term; }
+    if ($showCompanyName) {
+        $searchParts[] = 'c.company_name LIKE ?';
+        $params[] = $term;
+    }
+    if ($showCompanyLocation) {
+        $searchParts[] = 'c.city LIKE ?';
+        $params[] = $term;
+    }
+    if ($showIndustry) {
+        $searchParts[] = 'c.industry LIKE ?';
+        $params[] = $term;
+    }
     if ($searchParts) {
         $whereParts[] = '(' . implode(' OR ', $searchParts) . ')';
     } else {
@@ -93,12 +102,12 @@ include __DIR__ . '/../includes/sidebar.php';
             </div>
 
             <?php if (($_SESSION['user']['role'] ?? '') !== 'Trainee'): ?>
-            <div>
-                <a href="<?= BASE_URL ?>modules/company_create.php" class="btn btn-primary">
-                    <i class="fa fa-plus"></i>
-                    Add Company
-                </a>
-            </div>
+                <div>
+                    <a href="<?= BASE_URL ?>modules/company_create.php" class="btn btn-primary">
+                        <i class="fa fa-plus"></i>
+                        Add Company
+                    </a>
+                </div>
             <?php endif; ?>
         </div>
 
@@ -130,11 +139,16 @@ include __DIR__ . '/../includes/sidebar.php';
                 <thead>
                     <tr>
                         <th width="60">#</th>
-                        <?php if ($showCompanyName): ?><th>Company</th><?php endif; ?>
-                        <?php if ($showCompanyLocation): ?><th>City</th><?php endif; ?>
-                        <?php if ($showIndustry): ?><th>Industry</th><?php endif; ?>
-                        <?php if ($showContacts): ?><th align="center">Contacts</th><?php endif; ?>
-                        <?php if ($showPending): ?><th align="center">Pending</th><?php endif; ?>
+                        <?php if ($showCompanyName): ?>
+                            <th>Company</th><?php endif; ?>
+                        <?php if ($showCompanyLocation): ?>
+                            <th>City</th><?php endif; ?>
+                        <?php if ($showIndustry): ?>
+                            <th>Industry</th><?php endif; ?>
+                        <?php if ($showContacts): ?>
+                            <th align="center">Contacts</th><?php endif; ?>
+                        <?php if ($showPending): ?>
+                            <th align="center">Pending</th><?php endif; ?>
                         <th width="180">Action</th>
                     </tr>
                 </thead>
@@ -143,7 +157,8 @@ include __DIR__ . '/../includes/sidebar.php';
 
                     <?php if (empty($companies)): ?>
                         <tr>
-                            <td colspan="<?= 2 + (int)$showCompanyName + (int)$showCompanyLocation + (int)$showIndustry + (int)$showContacts + (int)$showPending ?>" align="center">
+                            <td colspan="<?= 2 + (int) $showCompanyName + (int) $showCompanyLocation + (int) $showIndustry + (int) $showContacts + (int) $showPending ?>"
+                                align="center">
                                 No Company Found
                             </td>
                         </tr>
@@ -157,29 +172,47 @@ include __DIR__ . '/../includes/sidebar.php';
                                 <td><?= $i++ ?></td>
 
                                 <?php if ($showCompanyName): ?>
-                                <td>
-                                    <strong><?= esc($row['company_name'] ?? '') ?></strong>
-                                    <?php if ($showWebsite && !empty($row['website'])): ?><br><small><?= esc($row['website']) ?></small><?php endif; ?>
-                                </td>
+                                    <td>
+                                        <strong><?= esc($row['company_name'] ?? '') ?></strong>
+                                        <?php if ($showWebsite && !empty($row['website'])): ?><br><small><?= esc($row['website']) ?></small><?php endif; ?>
+                                    </td>
                                 <?php endif; ?>
 
-                                <?php if ($showCompanyLocation): ?><td><?= esc($row['city'] ?? '') ?></td><?php endif; ?>
-                                <?php if ($showIndustry): ?><td><?= esc($row['industry'] ?? '') ?></td><?php endif; ?>
+                                <?php if ($showCompanyLocation): ?>
+                                    <td><?= esc($row['city'] ?? '') ?></td><?php endif; ?>
+                                <?php if ($showIndustry): ?>
+                                    <td><?= esc($row['industry'] ?? '') ?></td><?php endif; ?>
 
                                 <?php if ($showContacts): ?>
-                                <td align="center"><span class="badge success"><?= (int) ($row['total_contacts'] ?? 0) ?></span></td>
+                                    <td align="center"><span class="badge success"><?= (int) ($row['total_contacts'] ?? 0) ?></span>
+                                    </td>
                                 <?php endif; ?>
 
                                 <?php if ($showPending): ?>
-                                <td align="center"><span class="badge warning"><?= (int) ($row['pending_followups'] ?? 0) ?></span></td>
+                                    <td align="center"><span
+                                            class="badge warning"><?= (int) ($row['pending_followups'] ?? 0) ?></span></td>
                                 <?php endif; ?>
 
                                 <!-- Action -->
                                 <td>
+                                    
                                     <a class="btn btn-sm btn-outline"
                                         href="<?= BASE_URL ?>modules/company_view.php?id=<?= (int) $row['id'] ?>">
                                         View
                                     </a>
+
+                                    <?php if (is_admin()): ?>
+                                        <form method="POST" action="<?= BASE_URL ?>modules/company_delete.php"
+                                            style="display:inline;"
+                                            onsubmit="return confirm('Permanently delete this company? This action cannot be undone.');">
+
+                                            <input type="hidden" name="id" value="<?= (int) $row['id'] ?>">
+
+                                            <button type="submit" class="btn btn-sm btn-danger">
+                                                <i class="fa fa-trash"></i> Delete
+                                            </button>
+                                        </form>
+                                    <?php endif; ?>
                                 </td>
 
                             </tr>
