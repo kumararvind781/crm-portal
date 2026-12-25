@@ -321,13 +321,28 @@ include __DIR__ . '/../includes/sidebar.php';
                 remove.type = 'button';
                 remove.textContent = '×';
                 remove.style.cssText =
-                    'border:0;background:transparent;color:#fff;' +
-                    'cursor:pointer;font-size:16px;line-height:1;';
+                    'border:0;background:rgba(0,0,0,.18);color:#fff;' +
+                    'cursor:pointer;font-size:16px;font-weight:bold;line-height:1;' +
+                    'border-radius:50%;width:20px;height:20px;padding:0;';
+
+                remove.title = 'Remove ' + name + ' from this company';
+                remove.setAttribute('aria-label', 'Remove ' + name);
 
                 remove.addEventListener('click', function () {
+                    if (!window.confirm('Remove "' + name + '" from this company?')) {
+                        return;
+                    }
+
                     systems = systems.filter(function (item) {
                         return item !== name;
                     });
+
+                    // Clear the pending new-system field if this system is removed,
+                    // otherwise company_save.php could add it back.
+                    if (addSystemInput && addSystemInput.value.trim() === name) {
+                        addSystemInput.value = '';
+                    }
+
                     syncHidden();
                     renderTags();
                 });
@@ -377,12 +392,29 @@ include __DIR__ . '/../includes/sidebar.php';
                 otherField.value = value;
             }
 
-            addSystemInput.value = '';
+            addSystemInput.value = value;
             addSystemDiv.style.display = 'none';
 
             syncHidden();
             renderTags();
         }
+
+        // Add New System button and Enter key
+        if (confirmAddSystem) {
+            confirmAddSystem.addEventListener('click', addNewSystemName);
+        }
+
+        if (addSystemInput) {
+            addSystemInput.addEventListener('keydown', function (event) {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    addNewSystemName();
+                }
+            });
+        }
+
+        // Show existing assigned systems as soon as the page loads.
+        renderTags();
     });
 </script>
 
