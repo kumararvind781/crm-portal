@@ -284,55 +284,15 @@ include __DIR__ . '/../includes/sidebar.php';
             background: #eef2ff;
             color: #3730a3;
         }
-
-        .followup-status {
-            display: inline-block;
-            padding: 6px 11px;
-            border-radius: 20px;
-            font-weight: 600;
-            font-size: 12px;
-            line-height: 1.2;
-        }
-
-        .followup-status.status-scheduled {
-            background: #dbeafe;
-            color: #1d4ed8;
-        }
-
-        .followup-status.status-completed {
-            background: #dcfce7;
-            color: #166534;
-        }
-
-        .followup-status.status-missed {
-            background: #fee2e2;
-            color: #b91c1c;
-        }
-
-        .followup-status.status-rejected {
-            background: #fce7f3;
-            color: #9d174d;
-        }
-
-        .followup-status.status-not-appeared {
-            background: #ffedd5;
-            color: #9a3412;
-        }
-
-        .followup-status.status-rescheduled {
-            background: #ede9fe;
-            color: #6d28d9;
-        }
-
-        .followup-status.status-hold {
-            background: #fef3c7;
-            color: #92400e;
-        }
-
-        .followup-status.status-neutral {
-            background: #e5e7eb;
-            color: #374151;
-        }
+        .followup-status { display:inline-block; padding:6px 11px; border-radius:20px; font-weight:600; font-size:12px; line-height:1.2; }
+        .followup-status.status-scheduled { background:#dbeafe; color:#1d4ed8; }
+        .followup-status.status-completed { background:#dcfce7; color:#166534; }
+        .followup-status.status-missed { background:#fee2e2; color:#b91c1c; }
+        .followup-status.status-rejected { background:#fce7f3; color:#9d174d; }
+        .followup-status.status-not-appeared { background:#ffedd5; color:#9a3412; }
+        .followup-status.status-rescheduled { background:#ede9fe; color:#6d28d9; }
+        .followup-status.status-hold { background:#fef3c7; color:#92400e; }
+        .followup-status.status-neutral { background:#e5e7eb; color:#374151; }
     </style>
 
     <div class="container-fluid page-wrap px-4 py-4">
@@ -351,18 +311,6 @@ include __DIR__ . '/../includes/sidebar.php';
                             href="<?= BASE_URL ?>modules/company_edit.php?id=<?= $company['id'] ?>">
                             <i class="fa fa-edit"></i> Edit
                         </a>&nbsp;&nbsp;&nbsp;&nbsp;
-
-                        <?php if (is_admin()): ?>
-                            <form method="POST" action="<?= BASE_URL ?>modules/company_delete.php" style="display:inline;"
-                                onsubmit="return confirm('Are you sure you want to permanently delete this company? This action cannot be undone.');">
-
-                                <input type="hidden" name="id" value="<?= (int) $company['id'] ?>">
-
-                                <button type="submit" class="btn btn-sm btn-danger">
-                                    <i class="fa fa-trash"></i> Delete
-                                </button>
-                            </form>
-                        <?php endif; ?>
                         <span
                             class="badge bg-light text-dark px-3 py-2 mt-1"><?php echo esc($company['status'] ?? '-'); ?></span>
 
@@ -642,10 +590,20 @@ include __DIR__ . '/../includes/sidebar.php';
                                         <?php foreach ($contacts as $i => $contact): ?>
                                             <tr>
                                                 <td><?php echo $i + 1; ?></td>
-                                                <td><?php echo esc(trim(($contact['first_name'] ?? '') . ' ' . ($contact['last_name'] ?? '')) ?: '-'); ?>
+                                                <td>
+                                                    <a href="<?= BASE_URL ?>modules/client_view.php?id=<?= (int)($contact['id'] ?? 0) ?>" class="text-decoration-none fw-semibold">
+                                                        <?php echo esc(trim(($contact['first_name'] ?? '') . ' ' . ($contact['last_name'] ?? '')) ?: '-'); ?>
+                                                    </a>
                                                 </td>
                                                 <td><?php echo esc($contact['designation'] ?? '-'); ?></td>
-                                                <td><?php echo !empty($contact['email']) ? '<a href="mailto:' . esc($contact['email']) . '">' . esc($contact['email']) . '</a>' : '-'; ?>
+                                                <td>
+                                                    <?php
+                                                    // Show the contact's business email, not the internal CRM user's email.
+                                                    $contactEmail = trim((string)($contact['business_email'] ?? ''));
+                                                    echo $contactEmail !== ''
+                                                        ? '<a href="mailto:' . esc($contactEmail) . '">' . esc($contactEmail) . '</a>'
+                                                        : '-';
+                                                    ?>
                                                 </td>
                                                 <td><?php echo esc($contact['phone'] ?? '-'); ?></td>
                                                 <td>
