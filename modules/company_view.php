@@ -9,13 +9,14 @@ if ($id <= 0) {
     exit;
 }
 
-$company = fetch_one("SELECT * FROM companies WHERE id = ?", [$id]);
+$company = require_company_access($id);
 if (!$company) {
     $_SESSION['error'] = 'Company not found.';
     redirect_path('modules/companylist.php');
     exit;
 }
 
+[$companyContactScopeSql, $companyContactScopeParams] = assigned_scope_condition('c.assigned_to');
 $contacts = fetch_all(
     "SELECT
         c.*,
@@ -24,14 +25,14 @@ $contacts = fetch_all(
             ELSE 'Left'
         END AS company_status
      FROM clients c
-     WHERE c.company_id = ?
+     WHERE (c.company_id = ?
 
         OR c.id IN (
             SELECT client_id
             FROM client_old_companies
             WHERE company_id = ?
         )
-
+     ) AND {$companyContactScopeSql}
      ORDER BY
         CASE
             WHEN c.company_id = ? THEN 0
@@ -39,7 +40,7 @@ $contacts = fetch_all(
         END,
         c.first_name ASC,
         c.last_name ASC",
-    [$id, $id, $id, $id]
+    array_merge([$id, $id, $id, $id], $companyContactScopeParams)
 );
 
 $meetings = fetch_all(
@@ -73,14 +74,15 @@ $followups = fetch_all(
      INNER JOIN clients c ON c.id = f.client_id
      LEFT JOIN users u ON u.id = f.created_by
      LEFT JOIN users au ON au.id = f.assigned_to
-     WHERE c.company_id = ?
+     WHERE (c.company_id = ?
         OR c.id IN (
             SELECT client_id
             FROM client_old_companies
             WHERE company_id = ?
-        )
+        ))
+     AND {$companyContactScopeSql}
      ORDER BY f.followup_date DESC, f.id DESC",
-    [$id, $id]
+    array_merge([$id, $id], $companyContactScopeParams)
 );
 
 $communications = fetch_all(
@@ -92,8 +94,9 @@ $communications = fetch_all(
      INNER JOIN clients c ON c.id = cm.contact_id
      LEFT JOIN users u ON u.id = cm.created_by
      WHERE cm.company_id = ?
+       AND {$companyContactScopeSql}
      ORDER BY cm.communication_date DESC, cm.id DESC",
-    [$id]
+    array_merge([$id], $companyContactScopeParams)
 );
 
 $totalContacts = count($contacts);
@@ -140,9 +143,10 @@ $companyResponses = fetch_all("
         ON u.id = mr.created_by
 
     WHERE mr.company_id = ?
+      AND {$companyContactScopeSql}
 
     ORDER BY mr.created_at DESC
-", [$id]);
+", array_merge([$id], $companyContactScopeParams));
 
 
 $followupStatusClasses = [

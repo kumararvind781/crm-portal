@@ -29,6 +29,10 @@ $sql = "
     WHERE c.referred_by_name IS NOT NULL AND TRIM(c.referred_by_name) <> ''
       AND {$scopeSql}
 ";
+if (!can_view_all_records()) {
+    $sql .= " AND (co.status IS NULL OR co.status NOT IN ('Existing','Former Client'))
+              AND (rco.status IS NULL OR rco.status NOT IN ('Existing','Former Client'))";
+}
 $params = $scopeParams;
 if ($q !== '') {
     $sql .= " AND (

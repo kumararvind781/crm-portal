@@ -1,6 +1,13 @@
 <?php
 require_once __DIR__ . '/../includes/functions.php';
 require_login();
+if (!can_view_all_records()) {
+    http_response_code(403);
+    $_SESSION['error'] = 'Existing and Former Client records are accessible only to Manager and Super Admin.';
+    redirect_path('index.php');
+    exit;
+}
+
 
 $pageTitle = 'Existing Contacts';
 $pageDescription = 'Contacts associated with Existing or Former Client companies.';

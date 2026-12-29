@@ -127,11 +127,6 @@ include __DIR__ . '/../includes/sidebar.php';
 
             </div>
 
-            <div class="full">
-                <label>Company Address</label>
-                <textarea name="address" rows="3" class="form-control"><?= esc($company['address'] ?? ''); ?></textarea>
-            </div>
-
             <div>
                 <label>City</label>
                 <input type="text" name="city" class="form-control" value="<?= esc($company['city'] ?? ''); ?>">
@@ -392,7 +387,8 @@ include __DIR__ . '/../includes/sidebar.php';
                 otherField.value = value;
             }
 
-            addSystemInput.value = value;
+            // Keep the typed value in other_system so company_save.php can add it
+            // to master_systems; the selected tag is also included in systems_used.
             addSystemDiv.style.display = 'none';
 
             syncHidden();

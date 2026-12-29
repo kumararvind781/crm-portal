@@ -4,21 +4,18 @@ require_login();
 
 $id = (int) ($_GET['id'] ?? 0);
 
-$client = fetch_one("
-SELECT
-    c.*,
-    co.company_name,
-    u.name AS assigned_name,
-    first_user.name AS first_connected_name
-FROM clients c
-LEFT JOIN companies co
-    ON co.id = c.company_id
-LEFT JOIN users u
-    ON u.id = c.assigned_to
-LEFT JOIN users first_user
-    ON first_user.id = c.first_connected_by
-WHERE c.id = ?
+$client = require_client_access($id);
+$clientExtra = fetch_one("
+    SELECT co.company_name,
+           u.name AS assigned_name,
+           first_user.name AS first_connected_name
+    FROM clients c
+    LEFT JOIN companies co ON co.id = c.company_id
+    LEFT JOIN users u ON u.id = c.assigned_to
+    LEFT JOIN users first_user ON first_user.id = c.first_connected_by
+    WHERE c.id = ?
 ", [$id]);
+$client = array_merge($client, $clientExtra ?: []);
 
 $oldCompanies = fetch_all("
     SELECT 
@@ -28,8 +25,9 @@ $oldCompanies = fetch_all("
     INNER JOIN companies co
         ON co.id = coc.company_id
     WHERE coc.client_id = ?
+      AND ( ? = 1 OR COALESCE(co.status, '') NOT IN ('Existing','Former Client') )
     ORDER BY coc.id DESC
-", [$id]);
+", [$id, can_view_all_records() ? 1 : 0]);
 
 /* ---------------- FOLLOW UPS ---------------- */
 
@@ -103,10 +101,6 @@ ON u.id = mr.created_by
 WHERE mr.client_id=?
 ORDER BY mr.created_at DESC
 ", [$id]);
-
-if (!$client) {
-    redirect_path('modules/clients.php');
-}
 
 $fullName = trim($client['name'] ?? '');
 $firstName = trim($client['first_name'] ?? '');

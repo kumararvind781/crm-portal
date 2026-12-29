@@ -53,6 +53,7 @@
             <span>Contacts</span>
         </a>
 
+        <?php if (can_view_all_records()): ?>
         <a href="<?= BASE_URL ?>modules/existing_companies.php" class="<?= active_nav('existing_companies.php') ?>">
             <i class="fa-solid fa-building-circle-check"></i>
             <span>Existing Companies</span>
@@ -62,6 +63,7 @@
             <i class="fa-solid fa-address-book"></i>
             <span>Existing Contacts</span>
         </a>
+        <?php endif; ?>
 
         <a href="<?= BASE_URL ?>modules/references.php" class="<?= active_nav('references.php') ?>">
             <i class="fa-solid fa-share-nodes"></i>

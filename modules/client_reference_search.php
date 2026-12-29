@@ -21,6 +21,7 @@ $rows = fetch_all("
     FROM clients c
     LEFT JOIN companies co ON co.id = c.company_id
     WHERE {$scopeSql}
+      AND (co.status IS NULL OR co.status NOT IN ('Existing','Former Client'))
       AND (
           c.name LIKE ?
           OR c.first_name LIKE ?

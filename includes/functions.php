@@ -228,6 +228,15 @@ function assigned_scope_condition(string $qualifiedColumn): array {
     ];
 }
 
+/**
+ * Existing and Former Client companies are visible only to Manager and Super Admin.
+ * Other roles continue to use their normal assignment/team scope for all other statuses.
+ */
+function can_view_company_lifecycle_status($status): bool {
+    if (can_view_all_records()) return true;
+    return !in_array(strtolower(trim((string)$status)), ['existing', 'former client'], true);
+}
+
 /** A company is visible if assigned to the user/team or linked to an assigned client. */
 function company_scope_condition(string $companyAlias = 'co'): array {
     if (can_view_all_records()) return ['1=1', []];
@@ -237,17 +246,20 @@ function company_scope_condition(string $companyAlias = 'co'): array {
 
     $marks = implode(',', array_fill(0, count($ids), '?'));
     $sql = "(
-        {$companyAlias}.assigned_to IN ({$marks})
-        OR EXISTS (
-            SELECT 1 FROM clients scoped_client
-            WHERE scoped_client.assigned_to IN ({$marks})
-              AND (
-                    scoped_client.company_id = {$companyAlias}.id
-                    OR scoped_client.id IN (
-                        SELECT coc.client_id FROM client_old_companies coc
-                        WHERE coc.company_id = {$companyAlias}.id
-                    )
-              )
+        COALESCE({$companyAlias}.status, '') NOT IN ('Existing', 'Former Client')
+        AND (
+            {$companyAlias}.assigned_to IN ({$marks})
+            OR EXISTS (
+                SELECT 1 FROM clients scoped_client
+                WHERE scoped_client.assigned_to IN ({$marks})
+                  AND (
+                        scoped_client.company_id = {$companyAlias}.id
+                        OR scoped_client.id IN (
+                            SELECT coc.client_id FROM client_old_companies coc
+                            WHERE coc.company_id = {$companyAlias}.id
+                        )
+                  )
+            )
         )
     )";
     return [$sql, array_merge($ids, $ids)];
@@ -269,9 +281,14 @@ function require_client_access(int $clientId): ?array {
     if (can_view_all_records()) {
         $client = fetch_one('SELECT * FROM clients WHERE id = ?', [$clientId]);
     } else {
-        [$scopeSql, $scopeParams] = assigned_scope_condition('assigned_to');
+        [$scopeSql, $scopeParams] = assigned_scope_condition('c.assigned_to');
         $client = fetch_one(
-            "SELECT * FROM clients WHERE id = ? AND {$scopeSql}",
+            "SELECT c.*
+             FROM clients c
+             LEFT JOIN companies co ON co.id = c.company_id
+             WHERE c.id = ?
+               AND {$scopeSql}
+               AND COALESCE(co.status, '') NOT IN ('Existing', 'Former Client')",
             array_merge([$clientId], $scopeParams)
         );
     }
