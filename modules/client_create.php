@@ -293,15 +293,41 @@ if ($id) {
         }
 
         audit_log(
-            'CREATE',
+            'UPDATE',
             'Clients',
-            'Client created',
+            'Client updated',
             'client',
-            (string)$newClientId,
-            'New client interaction created'
+            (string)$id,
+            'Client details updated',
+            [],
+            $auditOld,
+            $auditNew
         );
     }
 
+    } else {
+        // Create a new contact using the same normalized fields as the edit path.
+        $inserted = execute_query(
+            'INSERT INTO clients (
+                name, salutation, first_name, last_name, designation,
+                person_address, company_id, person_city, person_country,
+                email_id, business_email, phone_number, business_phone,
+                whatsapp_number, photo, linkedin_profile_url, visiting_card,
+                events_met_at, referred_by_name, referred_by_company,
+                referred_by_number, referred_by_email, referred_by_client_id,
+                status, lead_source, assigned_to, first_connected_by, notes
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            $params
+        );
+        if (!$inserted) {
+            throw new RuntimeException('Unable to create contact record.');
+        }
+        global $pdo;
+        $newClientId = (int)$pdo->lastInsertId();
+        audit_log(
+            'CREATE', 'Clients', 'Client created', 'client',
+            (string)$newClientId, 'New contact created'
+        );
     }
 
     // Client lifecycle automation:
@@ -617,7 +643,7 @@ include __DIR__ . '/../includes/sidebar.php';
                     <div class="col-md-4">
                         <label class="form-label">Status</label>
                         <?php $statusOptions = ['In Discussion', 'Not Responding', 'Not Interested', 'Not Relevant', 'Future Followed Up']; ?>
-                        <select name="status" class="form-select" required>
+                        <select name="status" class="form-select">
                             <option value="" disabled <?= !in_array(($client['status'] ?? ''), $statusOptions, true) ? 'selected' : '' ?>>Select Status</option>
                             <?php foreach ($statusOptions as $statusOption): ?>
                                 <option value="<?= esc($statusOption) ?>" <?= (($client['status'] ?? '') === $statusOption) ? 'selected' : '' ?>>

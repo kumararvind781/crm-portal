@@ -163,7 +163,11 @@ function upload_card_file(array $file, bool $allowPdf = false): ?string {
     return null;
 }
 function is_admin(): bool {
-    return ($_SESSION['user']['role'] ?? '') === 'Super Admin';
+    return current_user_role() === 'Super Admin';
+}
+
+function is_user_admin(): bool {
+    return in_array(current_user_role(), ['Super Admin', 'Admin'], true);
 }
 
 /** Current authenticated user ID. */
@@ -177,7 +181,7 @@ function current_user_role(): string {
 
 /** Super Admin and Manager have global record visibility. */
 function can_view_all_records(): bool {
-    return in_array(current_user_role(), ['Super Admin', 'Manager'], true);
+    return in_array(current_user_role(), ['Super Admin', 'Admin', 'Manager'], true);
 }
 
 /**
@@ -322,7 +326,11 @@ if (is_admin()) {
     // Show Delete button
 }
 function require_admin(): void {
-    if (!is_admin()) redirect_path('index.php');
+    if (!is_admin()) { http_response_code(403); exit('Super Admin access required.'); }
+}
+
+function require_user_admin(): void {
+    if (!is_user_admin()) { http_response_code(403); exit('Admin access required.'); }
 }
 
 /** Trainee accounts have read-only CRM access. */

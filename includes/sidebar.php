@@ -125,7 +125,7 @@
              SUPER ADMIN ONLY
         ========================== -->
 
-        <?php if ($userRole === 'Super Admin'): ?>
+        <?php if (in_array($userRole, ['Super Admin', 'Admin'], true)): ?>
 
 
             <!-- USERS -->
@@ -135,6 +135,7 @@
             </a>
 
 
+            <?php if ($userRole === 'Super Admin'): ?>
             <!-- SETTINGS -->
             <a href="<?= BASE_URL ?>modules/settings.php" class="<?= active_nav('settings.php') ?>">
                 <i class="fa-solid fa-sliders"></i>
@@ -157,10 +158,15 @@
                     <span>Activity Logs</span>
                 </a>
             <?php endif; ?>
-
+            <?php endif; // Super Admin-only settings, masters and bulk upload ?>
 
         <?php endif; ?>
 
+        <?php if ($userRole === 'Super Admin'): ?>
+            <a href="<?= BASE_URL ?>modules/system_health_check.php" class="<?= active_nav('system_health_check.php') ?>">
+                <i class="fa-solid fa-heart-pulse"></i><span>System Health Check</span>
+            </a>
+        <?php endif; ?>
 
         <!-- PROFILE -->
         <!-- All users -->

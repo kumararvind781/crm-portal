@@ -44,3 +44,5 @@ Desktop.ini
 
 # Mac
 .DS_Store
+# Local-only System Health Check (do not deploy to live)
+/modules/system_health_check.php

@@ -43,6 +43,16 @@ if ($id === 0) {
 }
 if ($assigned_to <= 0) $assigned_to = current_user_id();
 $status        = trim($_POST['status'] ?? 'In Discussion');
+// Closed companies belong in the Existing Companies lifecycle list.
+if (strcasecmp($status, 'Company Closed') === 0 || strcasecmp($status, 'Closed') === 0) {
+    $status = 'Existing';
+}
+$prospect = match ($prospect) {
+    'Hot', 'High' => 'High',
+    'Cold', 'Low' => 'Low',
+    'Warm', 'Medium', '' => 'Medium',
+    default => 'Medium',
+};
 $remarks       = trim($_POST['remarks'] ?? '');
 
 $systems = array_values(array_unique(array_filter(array_map(

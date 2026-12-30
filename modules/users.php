@@ -1,8 +1,9 @@
 
 <?php
 require_once __DIR__ . '/../includes/functions.php';
+require_once __DIR__ . '/../includes/audit.php';
 require_login();
-require_admin();
+require_user_admin();
 
 $pageTitle = 'Users';
 $pageDescription = 'Create, edit, and manage internal team accounts.';
@@ -50,10 +51,15 @@ $defaultTraineePermissions = ['client_name', 'client_designation', 'client_compa
 
 // Delete user
 if (isset($_GET['delete'])) {
+    $deleteId = (int)$_GET['delete'];
+    $deleteTarget = fetch_one('SELECT id, name, email, role FROM users WHERE id = ? AND id != ?', [$deleteId, (int)$_SESSION['user']['id']]);
     execute_query(
         'DELETE FROM users WHERE id = ? AND id != ?',
-        [(int)$_GET['delete'], (int)$_SESSION['user']['id']]
+        [$deleteId, (int)$_SESSION['user']['id']]
     );
+    if ($deleteTarget && function_exists('audit_log')) {
+        audit_log('DELETE', 'Users', 'User deleted', 'user', (string)$deleteId, 'Deleted user: ' . $deleteTarget['email']);
+    }
 
     redirect_path('modules/users.php');
 }
@@ -160,6 +166,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         );
     }
 
+    audit_log($id > 0 ? 'UPDATE' : 'CREATE', 'Users', $id > 0 ? 'User updated' : 'User created', 'user', (string)($id > 0 ? $id : (int)$pdo->lastInsertId()), 'User account saved: ' . $email);
     redirect_path('modules/users.php');
 }
 
@@ -218,7 +225,7 @@ include __DIR__ . '/../includes/sidebar.php';
                 <div>
                     <label>Role</label>
                     <select name="role">
-                        <?php foreach (['Super Admin', 'Manager', 'Team Leader', 'Executive', 'Trainee'] as $r): ?>
+                        <?php foreach (['Super Admin', 'Admin', 'Manager', 'Team Leader', 'Executive', 'Trainee'] as $r): ?>
                             <option value="<?= esc($r) ?>"
                                 <?= (($editUser['role'] ?? 'Executive') === $r) ? 'selected' : '' ?>>
                                 <?= esc($r) ?>
